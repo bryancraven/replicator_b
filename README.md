@@ -87,7 +87,7 @@ python3 factory_console.py --serve          # page on http://127.0.0.1:8765
 python3 factory_console.py --log path/to/factory_simulation_log.json --serve
 ```
 
-The page has three regions. The left list is the modules. The center holds the time series: pick a point and the detail pane names that hour. The bottom list is finished outputs and the recent blocked or warning lines. Arrow keys move the module selection. **Reload log** fetches `/readout` again.
+The window is the factory, not a lone log page. **Floor** is the state of the run. **Yard log** is the chart, the finished outputs, and the blocked lines. **Modules** is the circuit list. Pick a module, a row, or a chart point and the side pane names it. Arrow keys move the module selection. **Reload log** fetches `/readout` again.
 
 ```mermaid
 flowchart LR

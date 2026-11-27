@@ -48,7 +48,12 @@ fi
 
 for port in $(seq 8765 8779); do
   if page_is_yard "http://127.0.0.1:${port}/"; then
-    open "http://127.0.0.1:${port}/"
+    URL="http://127.0.0.1:${port}/"
+    if [[ -d "/Applications/Google Chrome.app" ]]; then
+      open -na "Google Chrome" --args --app="$URL"
+    else
+      open "$URL"
+    fi
     exit 0
   fi
 done
@@ -103,7 +108,15 @@ if [[ "$ready" -ne 1 ]]; then
   exit 1
 fi
 
-osascript -e "display notification \"Open at ${URL}\" with title \"Replicator Yard\"" >/dev/null 2>&1 || true
-open "$URL"
+osascript -e "display notification \"Replicator is open. The yard log is a section inside it.\" with title \"Replicator\"" >/dev/null 2>&1 || true
+open_factory_window() {
+  local chrome="/Applications/Google Chrome.app"
+  if [[ -d "$chrome" ]]; then
+    open -na "Google Chrome" --args --app="$URL"
+    return
+  fi
+  open "$URL"
+}
+open_factory_window
 wait "$PID"
 exit 0

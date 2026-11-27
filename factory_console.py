@@ -172,7 +172,7 @@ _PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Yard log</title>
+<title>Replicator</title>
 <style>
   :root {
     --ink: #1c1612;
@@ -190,7 +190,7 @@ _PAGE = """<!DOCTYPE html>
     color: var(--paper);
     font-family: "Iowan Old Style", Palatino, "Palatino Linotype", serif;
     display: grid;
-    grid-template-columns: 240px 1fr 300px;
+    grid-template-columns: 1fr 300px;
     grid-template-rows: auto 1fr auto;
     min-height: 100%;
   }
@@ -198,16 +198,27 @@ _PAGE = """<!DOCTYPE html>
     grid-column: 1 / -1;
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: end;
+    gap: 18px;
     padding: 18px 22px 8px;
   }
   header h1 { font-weight: 500; font-size: 28px; margin: 0; letter-spacing: -0.03em; }
-  header p { margin: 0; font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #d9cbb6; }
-  nav {
-    grid-row: 2;
-    padding: 8px 12px 24px 18px;
-    overflow: auto;
+  header p { margin: 4px 0 0; font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #d9cbb6; }
+  .views { display: flex; gap: 8px; }
+  button.view {
+    border: 0;
+    background: #2a241e;
+    color: var(--paper);
+    font: inherit;
+    padding: 8px 14px;
+    cursor: pointer;
   }
+  button.view[aria-pressed="true"] { background: var(--copper); color: var(--ink); }
+  .panel { display: none; }
+  body[data-screen="floor"] .panel-floor,
+  body[data-screen="yard"] .panel-yard,
+  body[data-screen="modules"] .panel-modules { display: block; }
+  .lead { max-width: 42rem; font-size: 18px; line-height: 1.4; }
   nav h2, aside h2, main h2 {
     font-size: 15px;
     font-weight: 500;
@@ -240,6 +251,7 @@ _PAGE = """<!DOCTYPE html>
     padding: 16px 18px 20px;
     overflow: auto;
   }
+  aside { grid-row: 2; }
   .stats { display: flex; gap: 22px; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
   .stats strong { display: block; font-size: 28px; font-weight: 500; }
   .stats span { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
@@ -269,38 +281,51 @@ _PAGE = """<!DOCTYPE html>
   }
   @media (max-width: 900px) {
     body { grid-template-columns: 1fr; }
-    nav, main, aside { grid-row: auto; }
+    main, aside { grid-row: auto; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { scroll-behavior: auto; }
   }
 </style>
 </head>
-<body>
+<body data-screen="floor">
 <header>
-  <h1>Yard log</h1>
-  <p id="when"></p>
+  <div>
+    <h1>Replicator</h1>
+    <p id="when"></p>
+  </div>
+  <div class="views" role="tablist">
+    <button class="view" type="button" data-screen="floor" aria-pressed="true">Floor</button>
+    <button class="view" type="button" data-screen="yard" aria-pressed="false">Yard log</button>
+    <button class="view" type="button" data-screen="modules" aria-pressed="false">Modules</button>
+  </div>
 </header>
-<nav>
-  <h2>Circuits</h2>
-  <div id="breakers"></div>
-</nav>
 <main>
-  <div class="stats" id="stats"></div>
-  <h2>Charge and finished work</h2>
-  <svg id="chart" viewBox="0 0 640 220" role="img" aria-label="Battery charge and completed tasks"></svg>
-  <h2>Finished outputs</h2>
-  <table>
-    <tbody id="tasks"></tbody>
-  </table>
+  <section class="panel panel-floor">
+    <div class="stats" id="stats"></div>
+    <p class="lead" id="floor-lead"></p>
+  </section>
+  <section class="panel panel-yard">
+    <h2>Yard log</h2>
+    <p>The record of the run: charge, finished outputs, and the lines that blocked work.</p>
+    <svg id="chart" viewBox="0 0 640 220" role="img" aria-label="Battery charge and completed tasks"></svg>
+    <h2>Finished outputs</h2>
+    <table>
+      <tbody id="tasks"></tbody>
+    </table>
+  </section>
+  <section class="panel panel-modules">
+    <h2>Modules</h2>
+    <div id="breakers"></div>
+  </section>
 </main>
 <aside>
   <h2>Selected</h2>
-  <article id="detail">Choose a circuit, a finished output, or a point on the chart.</article>
+  <article id="detail">Choose a module, a finished output, or a point on the yard chart.</article>
   <h2>Blocks</h2>
   <div id="notes"></div>
 </aside>
-<footer>Click a circuit, a row, or a chart point. Arrow keys move the selection. <button id="reload" type="button">Reload log</button></footer>
+<footer>Floor is the run. Yard log is one section of it. Arrow keys move the module selection. <button id="reload" type="button">Reload log</button></footer>
 <script>
 document.getElementById("reload").addEventListener("click", () => {
   fetch("/readout").then((response) => response.json()).then((data) => {
@@ -310,7 +335,19 @@ document.getElementById("reload").addEventListener("click", () => {
 </script>
 <script>
 const readout = /*__READOUT__*/;
+document.querySelectorAll("button.view").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.body.dataset.screen = button.dataset.screen;
+    document.querySelectorAll("button.view").forEach((other) => {
+      other.setAttribute("aria-pressed", other === button ? "true" : "false");
+    });
+  });
+});
 const detail = document.getElementById("detail");
+const floorLead = document.getElementById("floor-lead");
+floorLead.textContent = readout.empty
+  ? "No log is loaded yet. Run the simulation, then reload. The yard log is the record of that run, not a separate program."
+  : "This window is the factory. The floor is where the run stands. The yard log holds the chart and the finished outputs. Modules lists every circuit in the log.";
 const when = document.getElementById("when");
 when.textContent = readout.empty
   ? "No log loaded"
