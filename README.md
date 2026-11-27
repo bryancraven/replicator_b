@@ -77,6 +77,29 @@ python3 factory_console.py --serve   # http://127.0.0.1:8765
 
 The behavior the tests lock in is written up in `docs/replication-assessment-and-plan.md`. A run is finished when each requested module product has been stored, when every remaining task is blocked on materials or dependencies and nothing is running, or when time or the wall clock runs out. Input shipments larger than one AGV are split. Finished goods go into storage without a second trip. The yard console reads the log. It does not step the factory.
 
+### Yard console
+
+`factory_console.py` is the clickable readout. It does not import the simulator. Point it at a finished log, or let it read `factory_simulation_log.json` in the working directory.
+
+```bash
+python3 factory_console.py                  # terminal readout
+python3 factory_console.py --serve          # page on http://127.0.0.1:8765
+python3 factory_console.py --log path/to/factory_simulation_log.json --serve
+```
+
+The page has three regions. The left list is the modules. The center holds the time series: pick a point and the detail pane names that hour. The bottom list is finished outputs and the recent blocked or warning lines. Arrow keys move the module selection. **Reload log** fetches `/readout` again.
+
+```mermaid
+flowchart LR
+  sim[self_replicating_factory_sim.py] --> log[factory_simulation_log.json]
+  log --> console[factory_console.py]
+  console --> term[Terminal readout]
+  console --> page["Page on 127.0.0.1:8765"]
+  page --> modules[Module list]
+  page --> charts[Clickable charts]
+  page --> notes[Finished outputs and warnings]
+```
+
 ### Spec-Based Configuration (NEW)
 ```bash
 # Default simulation (ultra-realistic with 250+ components)
@@ -959,23 +982,35 @@ result = hybrid_factory.run_simulation()
 
 ## 📈 Analysis & Visualization
 
-### System Architecture
+The two charts below are drawn from the 16 module recipes in `RECIPES`. A filled mark means that module consumes that kind of part. The matrix lists the inputs that show up in at least three module recipes, with the recipe quantity in the cell.
+
+### Module inputs
+![Inputs behind each module product](factory_module_dependencies.png)
+
+### Shared quantities
+![Shared inputs of the 16 module products](factory_input_matrix.png)
+
+### System architecture
 ![System Architecture](factory_system_diagram.png)
-*Complete factory system architecture showing material flow hierarchy and module production network*
+*Material flow and module network. Edges follow the built-in recipes for the names this diagram draws.*
 
-### Production Dependency Graph
+### Production dependency graph
 ![Production Dependencies](factory_production_graph.png)
-*Detailed production dependency graph showing all 250+ components and their relationships*
+*Production graph from the visualizer. It covers the resource names that diagram knows, not a claim of 250 components.*
 
-### Simulation Analysis Dashboard
+### Simulation analysis dashboard
 ![Analysis Dashboard](factory_simulation_analysis_ultra.png)
-*12-panel dashboard showing key metrics, bottlenecks, and system performance*
+*Metrics dashboard from `analyze_factory_sim.py` after a run writes a log.*
 
-### Output Files
-- `factory_simulation_log.json` - Complete simulation data
-- `factory_simulation_analysis_ultra.png` - 12-panel metrics dashboard
-- `factory_system_diagram.png` - System architecture visualization
-- `factory_production_graph.png` - Production dependency graph
+### Output files
+- `factory_simulation_log.json` — simulation log read by the yard console
+- `factory_module_dependencies.png` — which input families each module product uses
+- `factory_input_matrix.png` — quantities for inputs shared by three or more modules
+- `factory_system_diagram.png` — architecture diagram
+- `factory_production_graph.png` — production dependency graph
+- `factory_simulation_analysis_ultra.png` — metrics dashboard
+
+Regenerate the architecture diagram with `python3 visualize_factory_system.py` after installing matplotlib.
 
 ### Key Metrics to Monitor
 - **Tasks/Day**: Production rate (target: >10)
