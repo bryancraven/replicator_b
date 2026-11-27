@@ -4,6 +4,11 @@ Self-replicating factory
 The simulation entry point is ``self_replicating_factory_sim``.
 The log viewer is ``factory_console``.
 
+Run ``python3 factory_console.py`` after a simulation writes
+``factory_simulation_log.json``. ``python3 factory_console.py --serve``
+opens the clickable page on ``127.0.0.1:8765``. The page reads the log.
+It does not step the factory.
+
 .. toctree::
    :maxdepth: 1
 

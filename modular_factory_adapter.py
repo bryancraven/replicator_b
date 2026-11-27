@@ -222,13 +222,15 @@ class SoftwareSystemWrapper(SubsystemBase):
         if not self.enabled or not self.software_system:
             return {}
 
-        # Develop software packages
+        # Develop software packages once. The library key is
+        # "{resource}_{version}", not the resource itself.
         developed_packages = []
         for package_name in list(self.software_system.development_hours.keys()):
-            if package_name not in self.software_system.software_library:
-                self.software_system.develop_software(package_name, delta_time)
-                if package_name in self.software_system.software_library:
-                    developed_packages.append(package_name)
+            if self._package_ready(package_name):
+                continue
+            self.software_system.develop_software(package_name, delta_time)
+            if self._package_ready(package_name):
+                developed_packages.append(package_name)
 
         # Calculate overall reliability
         avg_reliability = 0
@@ -247,6 +249,15 @@ class SoftwareSystemWrapper(SubsystemBase):
             "developed_packages": developed_packages,
             "total_packages": len(self.software_system.software_library)
         }
+
+    def _package_ready(self, software_type) -> bool:
+        library = self.software_system.software_library
+        if software_type in library:
+            return True
+        prefix = getattr(software_type, "value", None)
+        if not prefix:
+            return False
+        return any(str(key).startswith(f"{prefix}_") for key in library)
 
     def handle_event(self, event: Event):
         if event.type == EventType.TASK_STARTED:
@@ -515,59 +526,83 @@ class ModularFactory:
             })
         }
 
+    def _ensure_engine(self) -> Factory:
+        """Production engine. Spec recipes replace the built-in catalog."""
+        if getattr(self, "engine", None) is not None:
+            return self.engine
+        config = dict(CONFIG)
+        base = self.config_manager.base_config or {}
+        if isinstance(base, dict):
+            config.update(base)
+        engine = Factory(
+            config,
+            spec_dict=getattr(self, "spec_dict", None),
+            resource_enum=getattr(self, "resource_enum", None),
+        )
+        recipes = getattr(self, "spec_recipes", None)
+        if recipes:
+            engine.recipes = recipes
+        self.engine = engine
+        return engine
+
     def run_simulation(self, max_hours: float = 10000, time_step: float = 0.1) -> Dict:
-        """Run the modular simulation"""
+        """Run the production engine and tick registered subsystems."""
         print("\n" + "=" * 80)
         print("MODULAR FACTORY SIMULATION")
         print("=" * 80)
 
-        # Set update strategy
+        engine = self._ensure_engine()
+        if not getattr(self, "_targets_queued", False):
+            engine.queue_replication_targets()
+            self._targets_queued = True
+
         self.orchestrator.set_update_strategy(UpdateStrategy.DEPENDENCY)
 
-        # Main simulation loop
-        while self.time < max_hours:
-            # Create context for this update
+        while engine.time < max_hours:
+            self.time = engine.time
             context = SimulationContext(
                 time=self.time,
                 delta_time=time_step,
                 resources=self.resources.copy(),
-                modules=self.modules.copy(),
-                tasks=self.tasks.copy()
+                modules=dict(engine.module_states),
+                tasks=list(engine.task_queue)
             )
-
-            # Update all subsystems
             update_results = self.orchestrator.update_all(time_step, context)
-
-            # Process results and update state
             self._process_update_results(update_results)
 
-            # Collect metrics periodically
+            engine.simulate_step(time_step)
+            self.time = engine.time
+            self.resources = defaultdict(float)
+            for key, quantity in engine.storage.current_inventory.items():
+                name = key.value if hasattr(key, "value") else str(key)
+                self.resources[name] = quantity
+
             if int(self.time) % 10 == 0 and int(self.time) != int(self.time - time_step):
                 self._collect_metrics()
 
-            # Progress report
             if int(self.time) % 100 == 0 and int(self.time) != int(self.time - time_step):
                 self._print_progress()
 
-            self.time += time_step
-
-            # Check completion conditions
-            if self._check_completion():
-                print(f"\n✅ Simulation completed successfully at {self.time:.1f} hours!")
+            if engine.replication_complete():
+                print(f"\nReplication targets finished at {self.time:.1f} hours.")
                 break
 
-        # Final report
         return self._generate_final_report()
 
     def _process_update_results(self, results: Dict[str, Dict]):
         """Process results from subsystem updates"""
+        storage_wrapper = self.orchestrator.subsystems.get("storage")
         for subsystem_name, result in results.items():
-            if result and not result.get("error"):
-                # Update resources from storage subsystem
-                if subsystem_name == "storage" and "storage" in self.orchestrator.subsystems:
-                    storage_wrapper = self.orchestrator.subsystems["storage"]
-                    if hasattr(storage_wrapper, "storage"):
-                        self.resources = storage_wrapper.storage.copy()
+            if not result or result.get("error"):
+                continue
+            if subsystem_name == "waste" and storage_wrapper is not None:
+                recycled = result.get("recycled_materials") or {}
+                if hasattr(storage_wrapper, "storage"):
+                    for kind, quantity in recycled.items():
+                        storage_wrapper.storage[kind] = storage_wrapper.storage.get(kind, 0) + quantity
+            if subsystem_name == "storage" and storage_wrapper is not None:
+                if hasattr(storage_wrapper, "storage"):
+                    self.resources = storage_wrapper.storage.copy()
 
     def _collect_metrics(self):
         """Collect metrics from all subsystems"""
@@ -594,18 +629,24 @@ class ModularFactory:
                     print(f"  {name}: {', '.join(key_metrics)}")
 
     def _check_completion(self) -> bool:
-        """Check if simulation should complete"""
-        # Simple completion check - can be customized
-        return False
+        """True when the production engine has deposited every target module."""
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            return False
+        return engine.replication_complete()
 
     def _generate_final_report(self) -> Dict:
         """Generate final simulation report"""
+        engine = getattr(self, "engine", None)
         return {
-            "simulation_time": self.time,
+            "simulation_time": engine.time if engine is not None else self.time,
+            "completed_tasks": len(engine.completed_tasks) if engine is not None else 0,
+            "active_tasks": len(engine.active_tasks) if engine is not None else 0,
+            "blocked_tasks": len(engine.blocked_tasks) if engine is not None else 0,
             "final_metrics": self.orchestrator.get_metrics(),
             "final_state": self.orchestrator.get_state(),
             "metrics_history": self.metrics_history,
-            "event_history": self.event_bus.get_history()[:100]  # Last 100 events
+            "event_history": self.event_bus.get_history()[:100]
         }
 
     def add_custom_subsystem(self, name: str, subsystem: ISubsystem,
@@ -695,27 +736,19 @@ class ModularFactoryBridge:
         original_step = self.original_factory.simulate_step
 
         def wrapped_step(time_step):
-            context = SimulationContext(
-                time=self.original_factory.time,
-                delta_time=time_step,
-                resources=dict(self.original_factory.storage.current_inventory),
-                modules=self.original_factory.module_states,
-                tasks=list(self.original_factory.task_queue)
-            )
-
-            # Update wrappers
-            transport_wrapper.update(time_step, context)
-            waste_wrapper.update(time_step, context)
-            thermal_wrapper.update(time_step, context)
-            software_wrapper.update(time_step, context)
-
-            # Process events
+            # One advance of the shared systems. A second wrapper pass would
+            # move the same AGVs and recycle the same waste again.
+            result = original_step(time_step)
+            transport = transport_wrapper.transport_system
+            if transport is not None:
+                transport_wrapper.metrics["active_transports"] = len(transport.active_transports)
+                transport_wrapper.metrics["completed_jobs"] = len(transport.completed_transports)
+            if waste_wrapper.waste_stream is not None:
+                waste_wrapper.metrics["total_waste"] = waste_wrapper.waste_stream.get_total_waste()
             self.modular_factory.event_bus.process_events()
+            return result
 
-            # Call original step
-            return original_step(time_step)
-
-        self.original_factory.simulation_step = wrapped_step
+        self.original_factory.simulate_step = wrapped_step
 
 
 # Register all wrapper subsystems

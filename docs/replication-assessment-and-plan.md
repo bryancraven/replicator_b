@@ -4,7 +4,19 @@ This note is for someone reading the repository. It separates claims in the olde
 
 A full run until replication is not part of the evidence below. `Factory.run_simulation` defaults to 10,000 simulated hours at a 0.1 hour step, with a one-hour wall-clock guard. Conclusions about behavior come from control flow and from the tests under `tests/`.
 
-The packages in the improvement plan are implemented in this tree. `factory_console.py` only reads `factory_simulation_log.json`. It does not import `Factory`. The mechanism notes below describe the behavior the tests lock in. Where an older paragraph and the code disagree, the tests in each package are the check.
+The packages in the improvement plan are implemented in this tree. `factory_console.py` only reads `factory_simulation_log.json`. It does not import `Factory`. Where an older paragraph below and the code disagree, trust this section and the tests.
+
+## Current behavior
+
+Counted by importing `self_replicating_factory_sim`: `ResourceType` has 138 members, `RECIPES` has 138 entries, and `MODULE_SPECS` has 14 types. `Factory.replication_targets` asks for 16 module products unless a spec supplies `target_modules`. Every resource name is either a recipe output or a recipe input. That includes `HYDROCHLORIC_ACID`, `SODIUM_HYDROXIDE`, `SILICONE`, `DAMPER`, `PRINTER_HEAD_3D`, and `FURNACE_ELEMENT`.
+
+`ModularFactory.run_simulation` builds a `Factory`, queues those targets, and calls `Factory.simulate_step`. Registered subsystems still receive `update`. The loop stops when `Factory.replication_complete` is true or when `max_hours` is reached. It prints `MODULAR FACTORY SIMULATION`. It does not print the built-in replication banner. `create_factory_from_spec` stores the spec's recipes on the modular factory, and the engine looks them up before the built-in catalog. `ModularFactoryBridge` replaces `Factory.simulate_step`. The wrapper does not advance the same transport queue a second time.
+
+On the built-in engine, with capacity limits on, a task's energy bill is the larger of the module's power times time and `recipe.energy_kwh` scaled by quantity. The battery pays what it can discharge at the start. Later steps bill the unpaid draw. `enable_transport_time` decides whether inputs wait for a haul. AGV charge is 10% per hour of elapsed time and does not go below zero. A conveyor takes a small load only when the haul is within `conveyor_length_m`.
+
+A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `171 passed`. Coverage was not measured.
+
+The yard console is the clickable readout. `python3 factory_console.py` prints the log. `python3 factory_console.py --serve` serves the page on `127.0.0.1:8765`. Circuits, finished outputs, chart points, and notes are buttons. The page reloads the log from `/readout`. It does not step the simulation.
 
 ## Documented claims versus the code
 
@@ -12,11 +24,11 @@ The packages in the improvement plan are implemented in this tree. `factory_cons
 | --- | --- |
 | "250+ components" and "16 specialized module types" (README, CLAUDE.md, SPEC_FORMAT.md) | `ResourceType` has 138 members. `RECIPES` has 122 entries. `MODULE_SPECS` has 14 types. `Factory.run_simulation` asks for 16 module products. Counted by importing those names from `self_replicating_factory_sim`. |
 | Autonomous replication takes 800–1200 days and 2–3× the resources of a simplified model (README, CLAUDE.md) | Documented claim. No command in this repository prints that range. The run stops when each requested module product has a completed task, when the queue is empty and only blocked tasks remain, or when time or the wall clock runs out. It does not compare itself to another model. |
-| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `147 passed`. Coverage was not measured here. |
+| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A later local run reported `171 passed`. Coverage was not measured here. |
 | The main simulation has no external dependencies (README, requirements.txt, CLAUDE.md) | `Factory.__init__` imports `config_validation.validate_config`, which imports pydantic. A process without pydantic cannot construct `Factory`. PyYAML is required for `.spec` and `.yaml` files. The step loop itself uses the standard library. |
 | Logging replaced every `print` (IMPROVEMENTS.md) | `Factory.run_simulation` still prints the banner, progress, and the final report. |
 | Dynamic subsystems are completed and every subsystem is configurable from a spec (README future list, CLAUDE.md) | Partial. With `--spec` and without `--modular`, `main` passes a `subsystem_data` key into `Factory`. `Factory.__init__` calls `SubsystemFactory.create_waste_stream`, `create_software_system`, and `create_storage_system`, which return `DynamicWasteStream`, `DynamicSoftwareProductionSystem`, and `DynamicStorageSystem`. Transport and thermal stay the built-in classes. |
-| The modular factory runs the same production model (README, CLAUDE.md) | `ModularFactory.run_simulation` advances subsystem `update` methods. `ModularFactory._check_completion` returns `False`, so the loop stops only at `max_hours`. It does not create recipes or tasks. |
+| The modular factory runs the same production model (README, CLAUDE.md) | `ModularFactory.run_simulation` steps a `Factory` and also ticks registered subsystems. Completion follows `Factory.replication_complete`. |
 | "All 19" audit items are done, including splitting the large file and raising coverage to 80% (IMPROVEMENTS_COMPLETED.md, CODE_QUALITY_AUDIT.md) | The production engine is still `self_replicating_factory_sim.py` (about 2,850 lines). Coverage is not reproduced in this note. Checkpointing and entry-point plugins remain proposals or partial hooks. |
 | No cycle detection (CLAUDE.md) | `Factory.create_production_task` raises `CircularDependencyError` when a recipe walk repeats a resource. `SpecValidator._check_dependency_cycles` does the same for spec files. |
 | Learning improves 5% per 10 similar tasks (CLAUDE.md) | `Factory._apply_learning` applies `learning_curve_factor ** (completed / 10)`. `tests/unit/test_production_semantics.py` checks a later batch is shorter. |
@@ -26,13 +38,13 @@ The packages in the improvement plan are implemented in this tree. `factory_cons
 There are two entry paths in `main`:
 
 1. **Built-in factory.** `Factory(config)` then `Factory.run_simulation`. This is the production model: recipes, tasks, modules, energy, transport, waste, cleanrooms, heat, and software.
-2. **Modular factory.** `--modular` builds a `ModularFactory`. With `--spec`, `create_factory_from_spec` loads the spec and looks up `subsystem_implementations` in `SubsystemRegistry`. Without `--spec`, `main` calls `ModularFactory(config)`, and that constructor treats the dict as the orchestrator. The modular loop ticks subsystems. It does not schedule the recipe graph.
+2. **Modular factory.** `--modular` builds a `ModularFactory`. With `--spec`, `create_factory_from_spec` loads the spec, registers `subsystem_implementations`, and installs that spec's recipes on the engine. Without `--spec`, `main` calls `ModularFactory(config)`. The constructor treats a dict as configuration. The loop steps the production engine.
 
 A spec without `--modular` still drives `Factory`. `SpecLoader` builds a resource enum, recipes, module specs, and a config, including profiles. `SpecValidator` checks names and cycles before that factory is constructed.
 
 "Replication" in `Factory.run_simulation` means one completed task for every module in its hard-coded list of 16, or the spec's `target_modules`. The run starts with one instance of 14 module types already installed (`Factory.initialize_modules`). Power and control are not in that initial set. Finishing a `*_module` task stores the product and adds another `ModuleState`. It does not copy the solar array, the AGV fleet, or the battery. Ores have empty input lists, so mining creates them from nothing.
 
-`tests/unit/test_recipe_coverage.py` checks that every recipe input is also a recipe output. The built-in list includes recipes for `BATTERY_CELL`, `CONVEYOR_SYSTEM`, `MEMORY_CHIP`, `MICROPROCESSOR`, `POWER_REGULATOR`, and for the refining, electronics, mechanical, laser, and assembly modules. Six names are still unused: `DAMPER`, `FURNACE_ELEMENT`, `HYDROCHLORIC_ACID`, `PRINTER_HEAD_3D`, `SILICONE`, `SODIUM_HYDROXIDE`.
+`tests/unit/test_recipe_coverage.py` checks that every recipe input is also a recipe output. The six names that used to sit on the enum with no recipe now have recipes and a downstream consumer: hydrochloric acid etches silicon, sodium hydroxide feeds aluminum sheet, silicone seals a solar panel, a damper goes on the robotic arm, the printer head goes into the electronics module, and the furnace element goes into the refining module.
 
 ## Mechanism study
 
@@ -44,13 +56,13 @@ Labels mean: **computed** (the run changes tasks, stocks, time, or stopping beca
 
 **Simplified.** There is no bill of materials for "one more factory" as a single product. Shared parts are planned again for each target. `parallel_processing_limit` is accepted by config validation and is not read by the scheduler. `find_available_module` returns one idle module, and that module stores a single `current_task`.
 
-**Described** on the modular path. Specs can list resources and recipes. `ModularFactory.run_simulation` does not expand them into tasks. Custom subsystems such as `GeneticRoutingTransport` keep their own job dicts and do not read `RECIPES`. `factory_builder.py` never imports `custom_subsystems`, so those names are absent from the registry unless some other import registered them first.
+**Computed** on the modular path as well. `ModularFactory.run_simulation` queues the engine's replication targets. `factory_builder.py` imports `custom_subsystems` so names such as `genetic_routing` register. Custom transport classes still keep their own job dicts. They do not replace `TransportSystem` inside the engine.
 
 ### Energy
 
 **Simplified**, built-in path, `EnergySystem`. With `enable_weather`, generation uses latitude, day of year, hour angle, cloud cover, panel age, and a dust term (`calculate_solar_generation`). With the flag off, generation is `capacity_kw * 8 / 24`. The battery starts half full, charges at `battery_efficiency`, refuses to pass 95% of capacity, and will not discharge the last 20%. `get_battery_health` is not called from the step loop.
 
-`process_task` withdraws `energy_required` from the battery when a task starts. `simulate_step` also adds solar and subtracts every module's `get_power_consumption`, cooling power, and transport power on every step. A busy module is therefore billed in both places.
+`process_task` withdraws what the battery can discharge when a task starts and records that as prepaid energy. `simulate_step` adds solar and subtracts module power, cooling, and transport. Prepaid energy credits the busy module until it is used up. After that, the busy module is billed with the other loads. With capacity limits on, `energy_required` is the larger of that equipment draw and the scaled `recipe.energy_kwh`.
 
 Producing `SOLAR_PANEL` or `POWER_MODULE` does not change `solar_capacity_kw`. `mining_power_multiplier`, `processing_speed_multiplier`, and `assembly_speed_multiplier` are config fields only.
 
@@ -60,7 +72,7 @@ Producing `SOLAR_PANEL` or `POWER_MODULE` does not change `solar_capacity_kw`. `
 
 **Simplified**, built-in path, `TransportSystem`. Jobs sit in a heap, then in `active_transports`, then in `completed_transports`. There is no status field. Small quantities can use a conveyor. Larger ones take an AGV if one is idle, charged, and strong enough. Travel time is distance over speed. The layout is a fixed grid (`_generate_layout`). The token `"storage"` is not on that grid, so trips to or from storage use a 100 m default.
 
-`enable_transport_time` is not read. Travel time is always added to the task. The task still removes inputs from `StorageSystem.current_inventory` when it starts. Transport completion does not deliver stock. AGV charge increases by 0.1 per call of `maintain_agvs`. After 100 hours of logged transport, `maintain_agvs` sets `status` to `"maintenance"` and clears the hour counter. Nothing sets that status back to `"idle"`.
+`enable_transport_time` gates the haul. When it is on, inputs stay in storage until the transport jobs finish. When it is off, stocked inputs are consumed at the start. AGV charge rises by 10% per elapsed hour. After maintenance, the vehicle returns to `idle`. A small load uses the conveyor only when the distance is within `conveyor_length_m`.
 
 `TransportSystemWrapper.update` treats the return value of `process_transport_queue` as a list of jobs. That method returns `None`. `schedule_transport` is called with a `distance` keyword it does not accept. `ModularFactoryBridge` assigns `simulation_step`, while the method on `Factory` is `simulate_step`.
 
@@ -110,16 +122,16 @@ The modular loop has no task heap. Stopping is the hour limit.
 
 ### Feature flags that do nothing on the built-in path
 
-These keys are validated and stored. The built-in step loop does not read them: `enable_capacity_limits`, `enable_quality_control`, `enable_transport_time`, `enable_contamination`, `enable_thermal_management`, `enable_software_production`, `enable_waste_recycling`, `parallel_processing_limit`, `processing_speed_multiplier`, `assembly_speed_multiplier`, `mining_power_multiplier`, `redundancy_factor`, `target_quality_rate`, `learning_curve_factor`, `maintenance_interval_hours` (each module spec has its own interval), and the top-level `cleanroom_class`.
+The built-in step reads `enable_capacity_limits`, `enable_quality_control`, `enable_transport_time`, `enable_contamination`, `enable_thermal_management`, `enable_software_production`, `enable_waste_recycling`, `enable_degradation`, `enable_maintenance`, `enable_storage_limits`, `enable_batch_processing`, `enable_weather`, `parallel_processing_limit`, `processing_speed_multiplier`, `assembly_speed_multiplier`, `mining_power_multiplier`, `redundancy_factor`, `target_quality_rate`, `learning_curve_factor`, and `maintenance_interval_hours`.
 
-Flags the step loop does read: `enable_degradation`, `enable_maintenance`, `enable_storage_limits`, `enable_batch_processing`, `enable_weather`.
+`cleanroom_class` in the config is not what builds a room. A room is created from the module spec's `cleanroom_capable`.
 
 ## State machines
 
 Duty is implicit.
 
 - A task's state is the string `Task.status`, plus which of `task_queue`, `active_tasks`, `blocked_tasks`, and `completed_tasks` holds it. The storage-full path drops the task out of all four collections while leaving the string at `active`.
-- An AGV's state is the string in its dict: `idle`, `transporting`, `charging`, `maintenance`. `maintenance` has no exit.
+- An AGV's state is the string in its dict: `idle`, `transporting`, `charging`, `maintenance`. Maintenance ends when `maintenance_end_time` is reached, and the vehicle returns to `idle`.
 - A module's duty is the pair `is_failed` and `is_in_maintenance` plus whether `current_task` is set. `update_condition` returns the strings `OPERATIONAL`, `FAILED`, and `MAINTENANCE_REQUIRED`, and the caller writes the flags.
 - A transport job's state is which collection contains it.
 

@@ -186,61 +186,22 @@ class FactoryVisualizer:
         self.load_recipes()
 
     def load_recipes(self):
-        """Load production recipes to understand material flow"""
+        """Edges come from the built-in recipes, limited to names this diagram draws."""
+        from self_replicating_factory_sim import RECIPES as sim_recipes
+
+        by_value = {item.value: item for item in ResourceType}
         self.dependencies = {}
-
-        # Simplified key recipes for visualization
-        # Format: output -> list of inputs
-
-        # Refined from raw
-        self.dependencies[ResourceType.PURE_SILICON] = [ResourceType.SILICON_ORE]
-        self.dependencies[ResourceType.STEEL] = [ResourceType.IRON_ORE]
-        self.dependencies[ResourceType.COPPER_WIRE] = [ResourceType.COPPER_ORE]
-        self.dependencies[ResourceType.ALUMINUM_SHEET] = [ResourceType.ALUMINUM_ORE]
-        self.dependencies[ResourceType.LITHIUM_COMPOUND] = [ResourceType.LITHIUM_ORE]
-        self.dependencies[ResourceType.RARE_EARTH_MAGNETS] = [ResourceType.RARE_EARTH_ORE]
-
-        # Basic components
-        self.dependencies[ResourceType.SILICON_WAFER] = [ResourceType.PURE_SILICON]
-        self.dependencies[ResourceType.TRANSISTOR] = [ResourceType.SILICON_WAFER]
-        self.dependencies[ResourceType.CAPACITOR] = [ResourceType.ALUMINUM_SHEET, ResourceType.PLASTIC]
-        self.dependencies[ResourceType.RESISTOR] = [ResourceType.COPPER_WIRE]
-        self.dependencies[ResourceType.LED] = [ResourceType.SILICON_WAFER]
-        self.dependencies[ResourceType.BEARING] = [ResourceType.STEEL]
-        self.dependencies[ResourceType.GEAR] = [ResourceType.STEEL]
-        self.dependencies[ResourceType.MOTOR_COIL] = [ResourceType.COPPER_WIRE, ResourceType.RARE_EARTH_MAGNETS]
-
-        # Intermediate components
-        self.dependencies[ResourceType.INTEGRATED_CIRCUIT] = [ResourceType.TRANSISTOR, ResourceType.CAPACITOR, ResourceType.RESISTOR]
-        self.dependencies[ResourceType.MICROPROCESSOR] = [ResourceType.INTEGRATED_CIRCUIT, ResourceType.TRANSISTOR]
-        self.dependencies[ResourceType.MEMORY_CHIP] = [ResourceType.INTEGRATED_CIRCUIT, ResourceType.CAPACITOR]
-        self.dependencies[ResourceType.SENSOR] = [ResourceType.INTEGRATED_CIRCUIT, ResourceType.LED]
-        self.dependencies[ResourceType.ELECTRIC_MOTOR] = [ResourceType.MOTOR_COIL, ResourceType.BEARING, ResourceType.RARE_EARTH_MAGNETS]
-        self.dependencies[ResourceType.BATTERY_CELL] = [ResourceType.LITHIUM_COMPOUND, ResourceType.ALUMINUM_SHEET]
-
-        # Advanced components
-        self.dependencies[ResourceType.SOLAR_CELL] = [ResourceType.SILICON_WAFER, ResourceType.GLASS]
-        self.dependencies[ResourceType.SOLAR_PANEL] = [ResourceType.SOLAR_CELL, ResourceType.ALUMINUM_SHEET]
-        self.dependencies[ResourceType.BATTERY_PACK] = [ResourceType.BATTERY_CELL, ResourceType.CONTROL_BOARD]
-        self.dependencies[ResourceType.CONTROL_BOARD] = [ResourceType.MICROPROCESSOR, ResourceType.MEMORY_CHIP, ResourceType.SENSOR]
-        self.dependencies[ResourceType.ROBOTIC_ARM] = [ResourceType.ELECTRIC_MOTOR, ResourceType.ACTUATOR, ResourceType.SENSOR]
-
-        # Factory modules
-        self.dependencies[ResourceType.MINING_MODULE] = [ResourceType.ROBOTIC_ARM, ResourceType.CONVEYOR_SYSTEM, ResourceType.CONTROL_BOARD]
-        self.dependencies[ResourceType.REFINING_MODULE] = [ResourceType.FURNACE_ELEMENT, ResourceType.CONTROL_BOARD]
-        self.dependencies[ResourceType.ELECTRONICS_MODULE] = [ResourceType.THREE_D_PRINTER_HEAD, ResourceType.CONTROL_BOARD]
-        self.dependencies[ResourceType.MECHANICAL_MODULE] = [ResourceType.ROBOTIC_ARM, ResourceType.CONTROL_BOARD]
-        self.dependencies[ResourceType.ASSEMBLY_MODULE] = [ResourceType.ROBOTIC_ARM, ResourceType.CONVEYOR_SYSTEM]
-        self.dependencies[ResourceType.POWER_MODULE] = [ResourceType.SOLAR_PANEL, ResourceType.BATTERY_PACK]
-        self.dependencies[ResourceType.CONTROL_MODULE] = [ResourceType.MICROPROCESSOR, ResourceType.MEMORY_CHIP, ResourceType.DISPLAY_PANEL]
-
-        # Complete factory
-        self.dependencies[ResourceType.FACTORY] = [
-            ResourceType.MINING_MODULE, ResourceType.REFINING_MODULE,
-            ResourceType.ELECTRONICS_MODULE, ResourceType.MECHANICAL_MODULE,
-            ResourceType.ASSEMBLY_MODULE, ResourceType.POWER_MODULE,
-            ResourceType.CONTROL_MODULE
-        ]
+        for recipe in sim_recipes:
+            output = by_value.get(getattr(recipe.output, "value", None))
+            if output is None:
+                continue
+            inputs = [
+                by_value[item.value]
+                for item in recipe.inputs
+                if getattr(item, "value", None) in by_value
+            ]
+            if inputs:
+                self.dependencies[output] = inputs
 
     def generate_flow_diagram(self, output_file="factory_system_diagram.png"):
         """Generate comprehensive flow diagram showing material flow"""

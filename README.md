@@ -69,6 +69,10 @@ pip3 install -r requirements.txt
 python3 self_replicating_factory_sim.py
 python3 analyze_factory_sim.py  # Requires matplotlib
 python3 visualize_factory_system.py  # Requires matplotlib
+
+# Clickable readout of factory_simulation_log.json
+python3 factory_console.py
+python3 factory_console.py --serve   # http://127.0.0.1:8765
 ```
 
 ### Spec-Based Configuration (NEW)

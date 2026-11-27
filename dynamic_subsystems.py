@@ -222,8 +222,19 @@ class DynamicSoftwareProductionSystem(ResourceEnumMixin):
             if enum_val:
                 self.bug_rates[enum_val] = bug_rate
 
+    def _ensure_resource_enum(self):
+        """Use the built-in resource enum when the caller did not pass one."""
+        if self.resource_enum is not None:
+            return
+        try:
+            from self_replicating_factory_sim import ResourceType
+        except Exception:
+            return
+        self.resource_enum = ResourceType
+
     def _load_default_bug_rates(self):
         """Load default bug rates if available in enum"""
+        self._ensure_resource_enum()
         defaults = {
             'PLC_PROGRAM': 0.05,
             'ROBOT_FIRMWARE': 0.08,
@@ -262,6 +273,15 @@ class DynamicSoftwareProductionSystem(ResourceEnumMixin):
         }
 
         return self.software_library[software_type]
+
+    def calculate_software_reliability(self, software_type) -> float:
+        """Match SoftwareProductionSystem: 1 - bug_rate, else 0.95 or 1."""
+        package = self.software_library.get(software_type)
+        if isinstance(package, dict) and "bug_rate" in package:
+            return max(0.0, min(1.0, 1.0 - package["bug_rate"]))
+        if software_type not in self.bug_rates:
+            return 1.0
+        return 0.95
 
 
 # ===============================================================================

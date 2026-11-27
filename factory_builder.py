@@ -108,9 +108,15 @@ def create_factory_from_spec(
     if update_strategy != UpdateStrategy.SEQUENTIAL:
         logger.info(f"Update strategy: {update_strategy.name}")
 
-    # Store spec data for subsystems that might need it
+    # The production engine reads these when the run starts.
     factory.spec = spec  # type: ignore
     factory.resource_enum = resource_enum  # type: ignore
+    factory.spec_recipes = loader.create_recipes(spec, resource_enum)  # type: ignore
+    factory.spec_dict = {  # type: ignore
+        "subsystem_data": spec.subsystem_data,
+        "resources": spec.resources,
+        "target_modules": getattr(spec, "target_modules", None),
+    }
 
     return factory
 
