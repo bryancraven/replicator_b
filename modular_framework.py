@@ -301,10 +301,6 @@ class SubsystemBase(ISubsystem):
         self.event_bus = event_bus
         self.enabled = config.get("enabled", True)
 
-    def update(self, delta_time: float, context: SimulationContext) -> Dict[str, Any]:
-        """Default step. Subclasses replace this with real work."""
-        return {}
-
     def publish_event(self, event_type: EventType, data: Dict[str, Any]):
         """Helper to publish events"""
         if self.event_bus:
@@ -694,7 +690,7 @@ class SubsystemContainer:
 class MockSubsystem(SubsystemBase):
     """Mock subsystem for testing"""
 
-    def __init__(self, name: str = "mock", update_return: Dict = None):
+    def __init__(self, name: str, update_return: Dict = None):
         super().__init__(name)
         self.update_return = update_return or {}
         self.update_count = 0

@@ -52,25 +52,22 @@ class TransportSystemWrapper(SubsystemBase):
         if not self.enabled or not self.transport_system:
             return {}
 
-        # process_transport_queue returns None; finished jobs append to completed_transports
-        completed_before = len(self.transport_system.completed_transports)
-        self.transport_system.process_transport_queue(context.time)
-        self.transport_system.update_active_transports(context.time)
-        self.transport_system.maintain_agvs(context.time)
-        new_completions = self.transport_system.completed_transports[completed_before:]
-        completed_count = len(new_completions)
+        # Process transport queue
+        completed_jobs = []
+        if hasattr(self.transport_system, 'process_transport_queue'):
+            completed_jobs = self.transport_system.process_transport_queue(delta_time)
 
         # Update metrics
         self.metrics["active_transports"] = len(self.transport_system.active_transports)
-        self.metrics["completed_jobs"] = completed_count
+        self.metrics["completed_jobs"] = len(completed_jobs)
         self.metrics["agv_utilization"] = self._calculate_agv_utilization()
 
         # Publish completion events
-        for job in new_completions:
+        for job in completed_jobs:
             self.publish_event(EventType.TRANSPORT_COMPLETED, {"job": job})
 
         return {
-            "completed_transports": completed_count,
+            "completed_transports": len(completed_jobs),
             "active_transports": len(self.transport_system.active_transports)
         }
 
@@ -90,7 +87,7 @@ class TransportSystemWrapper(SubsystemBase):
                 to_module=event.data.get("to_module"),
                 resource=event.data.get("resource"),
                 quantity=event.data.get("quantity", 0),
-                priority=event.data.get("priority", 100)
+                distance=event.data.get("distance", 10)
             )
             if job:
                 self.publish_event(EventType.TRANSPORT_STARTED, {"job": job})
@@ -164,7 +161,6 @@ class ThermalSystemWrapper(SubsystemBase):
         super().initialize(config, event_bus)
         thermal_config = {
             "ambient_temperature": config.get("ambient_temperature", 25),
-            "factory_area_m2": config.get("factory_area_m2", 20000),
             "enable_thermal_management": config.get("enable_thermal_management", True)
         }
         self.thermal_system = ThermalManagementSystem(thermal_config)
@@ -186,14 +182,14 @@ class ThermalSystemWrapper(SubsystemBase):
 
         # Update metrics
         self.metrics["total_heat_generation"] = total_heat
-        self.metrics["cooling_required"] = self.thermal_system.calculate_cooling_requirement(total_heat)
+        self.metrics["cooling_required"] = self.thermal_system.calculate_cooling_required(total_heat)
         self.metrics["within_thermal_limits"] = within_limits
 
         # Publish event if thermal limits exceeded
         if not within_limits:
             self.publish_event(EventType.THERMAL_LIMIT_REACHED, {
                 "heat_generation": total_heat,
-                "cooling_capacity": self.thermal_system.cooling_capacity
+                "cooling_capacity": self.thermal_system.config.get("cooling_capacity", 1000)
             })
 
         return {
@@ -228,15 +224,12 @@ class SoftwareSystemWrapper(SubsystemBase):
                 if package_name in self.software_system.software_library:
                     developed_packages.append(package_name)
 
-        # Packages store bug_rate, not reliability. Missing bug_rate means 0.
-        avg_reliability = 0.0
-        library = self.software_system.software_library
-        if library:
-            total_reliability = 0.0
-            for pkg in library.values():
-                bug_rate = pkg.get("bug_rate", 0) if isinstance(pkg, dict) else 0
-                total_reliability += 1.0 - bug_rate
-            avg_reliability = total_reliability / len(library)
+        # Calculate overall reliability
+        avg_reliability = 0
+        if self.software_system.software_library:
+            avg_reliability = sum(
+                pkg["reliability"] for pkg in self.software_system.software_library.values()
+            ) / len(self.software_system.software_library)
 
         # Update metrics
         self.metrics["total_packages"] = len(self.software_system.software_library)
@@ -279,7 +272,7 @@ class CleanroomWrapper(SubsystemBase):
         rooms_needing_cleaning = []
 
         for room_id, room in self.cleanrooms.items():
-            room.update_contamination(activity_level=1.0, time_hours=delta_time)
+            room.update_contamination(delta_time)
             total_contamination += room.particle_count
 
             if room.time_since_cleaning > self.cleaning_interval:
@@ -399,12 +392,19 @@ class EnergySystemWrapper(SubsystemBase):
         if not self.enabled or not self.energy_system:
             return {}
 
-        # Solar generation is power (kW) at this hour; battery update takes energy (kWh)
-        hour_of_day = context.time % 24
-        day_of_year = int(context.time / 24) % 365
-        generated = self.energy_system.calculate_solar_generation(hour_of_day, day_of_year)
-        self.energy_system.update_battery(generated * delta_time, delta_time)
-        available = self.energy_system.battery_charge_kwh
+        # Generate solar energy
+        generated = self.energy_system.generate_solar_energy(
+            context.time, delta_time
+        )
+
+        # Update battery charge
+        self.energy_system.battery_charge_kwh = min(
+            self.energy_system.battery_charge_kwh + generated * delta_time,
+            self.energy_system.battery_capacity_kwh
+        )
+
+        # Calculate available energy
+        available = self.energy_system.get_available_energy(delta_time)
 
         # Update metrics
         self.metrics["solar_generation"] = generated
@@ -441,10 +441,6 @@ class ModularFactory:
 
     def __init__(self, orchestrator: SubsystemOrchestrator = None,
                  config_manager: ConfigManager = None):
-        # Callers pass a config dict (not an orchestrator) as the first argument.
-        if isinstance(orchestrator, dict):
-            config_manager = ConfigManager(base_config=orchestrator)
-            orchestrator = SubsystemOrchestrator()
         self.orchestrator = orchestrator or SubsystemOrchestrator()
         self.config_manager = config_manager or ConfigManager()
         self.event_bus = self.orchestrator.event_bus
@@ -492,7 +488,6 @@ class ModularFactory:
             }),
             "thermal": SubsystemConfig({
                 "ambient_temperature": CONFIG.get("ambient_temperature", 25),
-                "factory_area_m2": CONFIG.get("factory_area_m2", 20000),
                 "enable_thermal_management": CONFIG.get("enable_thermal_management", True)
             }),
             "software": SubsystemConfig({
@@ -693,15 +688,15 @@ class ModularFactoryBridge:
         self.original_factory.thermal_system = thermal_wrapper.thermal_system
         self.original_factory.software_system = software_wrapper.software_system
 
-        # Add update hooks around the existing step without replacing its logic
-        original_step = self.original_factory.simulate_step
+        # Add update hooks
+        original_step = self.original_factory.simulation_step
 
         def wrapped_step(time_step):
             # Update modular subsystems
             context = SimulationContext(
                 time=self.original_factory.time,
                 delta_time=time_step,
-                resources=dict(self.original_factory.storage.current_inventory),
+                resources=dict(self.original_factory.storage),
                 modules=self.original_factory.module_states,
                 tasks=list(self.original_factory.task_queue)
             )
@@ -718,7 +713,7 @@ class ModularFactoryBridge:
             # Call original step
             return original_step(time_step)
 
-        self.original_factory.simulate_step = wrapped_step
+        self.original_factory.simulation_step = wrapped_step
 
 
 # Register all wrapper subsystems
@@ -765,7 +760,7 @@ if __name__ == "__main__":
     bridge = ModularFactoryBridge()
     hybrid_factory = bridge.create_hybrid_factory()
 
-    print(f"✅ Created hybrid factory with {len(hybrid_factory.module_states)} modules")
+    print(f"✅ Created hybrid factory with {len(hybrid_factory.modules)} modules")
     print(f"   Transport system: {'✓' if hybrid_factory.transport_system else '✗'}")
     print(f"   Waste system: {'✓' if hybrid_factory.waste_stream else '✗'}")
     print(f"   Thermal system: {'✓' if hybrid_factory.thermal_system else '✗'}")

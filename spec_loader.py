@@ -9,7 +9,6 @@ specifications from external files, enabling dynamic factory configurations.
 import json
 import os
 import logging
-import tempfile
 
 # Try to import yaml, but make it optional
 try:
@@ -158,18 +157,21 @@ class SpecLoader:
             if not spec_path.startswith('specs/') and not os.path.exists(spec_path):
                 spec_path = os.path.join(self.spec_dir, spec_path)
 
-        # Normalize path for comparison. realpath resolves symlinks such as
-        # a temp directory that is linked from another prefix.
-        spec_path = os.path.realpath(spec_path)
+        # Normalize path for comparison
+        spec_path = os.path.abspath(spec_path)
 
+        # Path traversal protection: ensure spec is within allowed directory
+        # Allow current directory, specs/ directory, and /tmp for tests
         allowed_dirs = [
-            os.path.realpath(self.spec_dir),
-            os.path.realpath(os.getcwd()),
-            os.path.realpath(tempfile.gettempdir()),
+            os.path.abspath(self.spec_dir),  # specs/ directory
+            os.path.abspath(os.getcwd()),    # current working directory
+            "/tmp",  # Allow temp directory for testing
         ]
 
+        # Check if spec_path is within any allowed directory
         is_allowed = any(
-            spec_path.startswith(allowed_dir + os.sep) or spec_path == allowed_dir
+            spec_path.startswith(os.path.abspath(allowed_dir) + os.sep) or
+            spec_path == os.path.abspath(allowed_dir)
             for allowed_dir in allowed_dirs
         )
 
