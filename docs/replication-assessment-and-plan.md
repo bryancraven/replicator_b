@@ -160,7 +160,7 @@ Wrappers in `modular_factory_adapter.py` call methods the legacy classes do not 
 
 **Partial, and real.** `config_validation.py` is a pydantic model used by every `Factory` construction. `performance_utils.py` has a profiler and a cache used by its own tests. `Factory.simulate_step` does not call that profiler.
 
-The local pytest command above reported 147 passed. Older pass-rate and coverage sentences are documented claims, not this run. `.github/workflows/test.yml` exists. `.github/workflows/docs.yml` installs Sphinx and then echoes a placeholder. There is no `docs/conf.py`.
+The local pytest command above reported 147 passed. Older pass-rate and coverage sentences are documented claims, not this run. `.github/workflows/test.yml` exists. `.github/workflows/docs.yml` runs `sphinx-build`. `docs/conf.py` does not call `run_simulation`.
 
 ### IMPROVEMENTS notes, migration guide, and the audit
 
