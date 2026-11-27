@@ -13,5 +13,5 @@ def test_mac_app_bundle_has_a_launcher():
     assert "Replicator Yard" in plist
     assert launcher.is_file()
     text = launcher.read_text(encoding="utf-8")
-    assert "factory_console.py" in text
-    assert "--serve" in text
+    assert "factory_shell.py" in text
+    assert "Terminal" in text

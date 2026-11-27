@@ -77,32 +77,38 @@ python3 factory_console.py --serve   # http://127.0.0.1:8765
 
 The behavior the tests lock in is written up in `docs/replication-assessment-and-plan.md`. A run is finished when each requested module product has been stored, when every remaining task is blocked on materials or dependencies and nothing is running, or when time or the wall clock runs out. Input shipments larger than one AGV are split. Finished goods go into storage without a second trip. The yard console reads the log. It does not step the factory.
 
-### Yard console
+### Factory shell
 
-`factory_console.py` is the clickable readout. It does not import the simulator. Point it at a finished log, or let it read `factory_simulation_log.json` in the working directory.
+The app is a local full-screen shell, the same kind of program as a terminal assistant. It reads the log. It does not open a browser page.
+
+The top of the shell is the process, left to right: **Power**, **Dig**, **Refine**, **Make parts**, **Build copy**. Each stage shows a state: charged, done, blocked, working, ready, or waiting. Left and right move along the flow. The lower pane says what finished there and why a stage stopped. `r` reloads the log. `q` quits.
 
 ```bash
-python3 factory_console.py                  # terminal readout
-python3 factory_console.py --serve          # page on http://127.0.0.1:8765
-python3 factory_console.py --log path/to/factory_simulation_log.json --serve
+python3 factory_shell.py
+python3 factory_shell.py --log path/to/factory_simulation_log.json
 ```
 
-The window is the factory, not a lone log page. **Floor** is the state of the run. **Yard log** is the chart, the finished outputs, and the blocked lines. **Modules** is the circuit list. Pick a module, a row, or a chart point and the side pane names it. Arrow keys move the module selection. **Reload log** fetches `/readout` again.
+`factory_console.py` still prints the same log as text, or serves the older page with `--serve`.
+
+```bash
+python3 factory_console.py
+python3 factory_console.py --serve
+```
 
 ```mermaid
 flowchart LR
   sim[self_replicating_factory_sim.py] --> log[factory_simulation_log.json]
-  log --> console[factory_console.py]
-  console --> term[Terminal readout]
-  console --> page["Page on 127.0.0.1:8765"]
-  page --> modules[Module list]
-  page --> charts[Clickable charts]
-  page --> notes[Finished outputs and warnings]
+  log --> shell[factory_shell.py]
+  shell --> power[Power]
+  power --> dig[Dig]
+  dig --> refine[Refine]
+  refine --> parts[Make parts]
+  parts --> copy[Build copy]
 ```
 
 ### Mac app
 
-`Replicator Yard.app` in this folder is that page as an application. Double-click it. It starts the page and opens it in your browser. Quit the app to stop the page.
+`Replicator Yard.app` opens the shell in Terminal. Double-click it. Press `q` in that window to quit.
 
 To keep a shortcut in Launchpad or the Dock:
 
@@ -112,7 +118,7 @@ To keep a shortcut in Launchpad or the Dock:
 
 That copies the app into the Applications folder in your home directory and remembers where this project lives. Open **Replicator Yard** from Launchpad or Spotlight. Drag it to the Dock if you want it there.
 
-The first time macOS may say it cannot verify the app. Right-click **Replicator Yard**, choose Open, then Open. The page only listens on this computer. It uses port 8765, or the next free port if that one is already taken by another program. Quit the app in the Dock to stop the page.
+The first time macOS may say it cannot verify the app. Right-click **Replicator Yard**, choose Open, then Open. The shell runs on this computer. It does not open a browser page.
 
 ### Spec-Based Configuration (NEW)
 ```bash

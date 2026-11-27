@@ -1,43 +1,31 @@
 #!/bin/bash
-# Start the yard console and open it in the browser.
-# Quit this app to stop the page.
+# Open the factory shell in Terminal. Quit that window with q.
 
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP_ROOT="$(cd "$HERE/../.." && pwd)"
 ROOT_FILE="$APP_ROOT/Contents/Resources/project_root"
-LOG="${HOME}/Library/Logs/ReplicatorYard.log"
 
 alert() {
-  osascript -e "display alert \"Replicator Yard\" message \"$1\"" >/dev/null 2>&1 || true
+  osascript -e "display alert \"Replicator\" message \"$1\"" >/dev/null 2>&1 || true
 }
 
 find_root() {
   if [[ -f "$ROOT_FILE" ]]; then
     local saved
     saved="$(tr -d '\r\n' < "$ROOT_FILE")"
-    if [[ -n "$saved" && -f "$saved/factory_console.py" ]]; then
+    if [[ -n "$saved" && -f "$saved/factory_shell.py" ]]; then
       printf '%s' "$saved"
       return
     fi
   fi
   local parent
   parent="$(cd "$APP_ROOT/.." && pwd)"
-  if [[ -f "$parent/factory_console.py" ]]; then
+  if [[ -f "$parent/factory_shell.py" ]]; then
     printf '%s' "$parent"
     return
   fi
-}
-
-page_is_yard() {
-  local body
-  body="$(curl -fsS --max-time 1 "$1" 2>/dev/null || true)"
-  [[ "$body" == *"Yard log"* ]]
-}
-
-port_is_open() {
-  curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:$1/" >/dev/null 2>&1
 }
 
 ROOT="$(find_root || true)"
@@ -45,24 +33,6 @@ if [[ -z "${ROOT:-}" ]]; then
   alert "This copy cannot find the factory project. Run scripts/install_mac_app.sh from the project folder."
   exit 1
 fi
-
-for port in $(seq 8765 8779); do
-  if page_is_yard "http://127.0.0.1:${port}/"; then
-    URL="http://127.0.0.1:${port}/"
-    if [[ -d "/Applications/Google Chrome.app" ]]; then
-      open -na "Google Chrome" --args --app="$URL"
-    else
-      open "$URL"
-    fi
-    exit 0
-  fi
-done
-
-PORT=8765
-while [[ "$PORT" -lt 8780 ]] && port_is_open "$PORT"; do
-  PORT=$((PORT + 1))
-done
-URL="http://127.0.0.1:${PORT}/"
 
 PY="$ROOT/venv/bin/python"
 if [[ ! -x "$PY" ]]; then
@@ -73,50 +43,14 @@ if [[ -z "$PY" ]]; then
   exit 1
 fi
 
-start_server() {
-  : >"$LOG"
-  "$PY" -u factory_console.py --serve --host 127.0.0.1 --port "$PORT" >>"$LOG" 2>&1 &
-  PID=$!
-}
-
-mkdir -p "$(dirname "$LOG")"
-cd "$ROOT"
-start_server
-trap 'kill "$PID" 2>/dev/null || true' EXIT INT TERM
-
-ready=0
-for _ in $(seq 1 50); do
-  if page_is_yard "$URL"; then
-    ready=1
-    break
-  fi
-  if ! kill -0 "$PID" 2>/dev/null; then
-    if grep -q "Address already in use" "$LOG" && [[ "$PORT" -lt 8779 ]]; then
-      PORT=$((PORT + 1))
-      URL="http://127.0.0.1:${PORT}/"
-      start_server
-      continue
-    fi
-    break
-  fi
-  sleep 0.2
-done
-
-if [[ "$ready" -ne 1 ]]; then
-  reason="$(tail -n 4 "$LOG" | tr '\n' ' ' | cut -c 1-180)"
-  alert "The page did not start. ${reason}"
-  exit 1
-fi
-
-osascript -e "display notification \"Replicator is open. The yard log is a section inside it.\" with title \"Replicator\"" >/dev/null 2>&1 || true
-open_factory_window() {
-  local chrome="/Applications/Google Chrome.app"
-  if [[ -d "$chrome" ]]; then
-    open -na "Google Chrome" --args --app="$URL"
-    return
-  fi
-  open "$URL"
-}
-open_factory_window
-wait "$PID"
-exit 0
+osascript - "$ROOT" "$PY" <<'APPLESCRIPT'
+on run argv
+  set projectRoot to item 1 of argv
+  set py to item 2 of argv
+  set cmd to "cd " & quoted form of projectRoot & " && exec " & quoted form of py & " -u factory_shell.py --log " & quoted form of (projectRoot & "/factory_simulation_log.json")
+  tell application "Terminal"
+    activate
+    do script cmd
+  end tell
+end run
+APPLESCRIPT
