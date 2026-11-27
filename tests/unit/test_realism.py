@@ -4,6 +4,7 @@ import math
 
 from self_replicating_factory_sim import (
     CONFIG,
+    PANEL_CLEANING_INTERVAL_DAYS,
     Factory,
     ResourceType,
     StorageSystem,
@@ -183,6 +184,85 @@ def test_a_power_module_adds_battery_and_a_transport_module_adds_an_agv():
         assert factory._deposit_output(task)
     assert factory.energy_system.battery_capacity_kwh == before_kwh + 100
     assert len(factory.transport_system.agv_fleet) == before_fleet + 1
+
+
+def test_dirty_panels_generate_less_until_they_are_washed():
+    import random
+    factory = _factory(enable_weather=True)
+    panels = factory.energy_system
+    panels.days_since_cleaning = 40
+    random.seed(3)
+    dirty = panels.calculate_solar_generation(12, 120)
+    panels.wash_panels()
+    random.seed(3)
+    clean = panels.calculate_solar_generation(12, 120)
+    assert clean > dirty
+    panels.days_since_cleaning = PANEL_CLEANING_INTERVAL_DAYS
+    factory.simulate_step(0.1)
+    assert panels.days_since_cleaning < 1
+
+
+def test_a_low_battery_makes_the_same_trip_slower():
+    def trip(level):
+        transport = TransportSystem({"agv_fleet_size": 1, "conveyor_length_m": 1})
+        transport.module_locations["mining"] = (0, 0)
+        transport.module_locations["refining"] = (1000, 0)
+        transport.agv_fleet["agv_000"]["battery_level"] = level
+        job = transport.schedule_transport("mining", "refining", ResourceType.STEEL, 200, 1)
+        transport.process_transport_queue(0.0)
+        return job.completion_time
+    assert trip(0.25) > trip(1.0)
+
+
+def test_checkpoint_keeps_ore_panels_and_agv_charge(tmp_path):
+    factory = _factory()
+    factory.ore_reserves[ResourceType.SILICON_ORE] = 12
+    factory.ore_grade[ResourceType.SILICON_ORE] = 0.4
+    factory.energy_system.panel_age_days = 10
+    factory.energy_system.days_since_cleaning = 6
+    factory.transport_system.agv_fleet["agv_000"]["battery_level"] = 0.42
+    path = tmp_path / "state.json"
+    factory.save_checkpoint(str(path))
+    restored = _factory()
+    restored.load_checkpoint(str(path))
+    assert restored.ore_reserves[ResourceType.SILICON_ORE] == 12
+    assert restored.ore_grade[ResourceType.SILICON_ORE] == 0.4
+    assert restored.energy_system.panel_age_days == 10
+    assert restored.energy_system.days_since_cleaning == 6
+    assert restored.transport_system.agv_fleet["agv_000"]["battery_level"] == 0.42
+
+
+def test_a_missing_cleanroom_is_opened_on_a_capable_module():
+    factory = _factory()
+    del factory.cleanroom_environments["cleanroom_001"]
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.SILICON_WAFER)
+    task = Task("wafer", 1, ResourceType.SILICON_WAFER, 10, recipe)
+    params = factory.calculate_production_parameters(task, factory.module_states["cleanroom_001"])
+    assert params is not None
+    assert "cleanroom_001" in factory.cleanroom_environments
+
+
+def test_material_efficiency_uses_finished_output_and_waste(capsys):
+    factory = _factory()
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.SILICON_ORE)
+    task = Task("done", 1, ResourceType.SILICON_ORE, 10, recipe)
+    task.actual_output = 8
+    factory.completed_tasks.append(task)
+    factory.waste_stream.add_waste(ResourceType.STEEL, 2)
+    report = factory.generate_final_report()
+    assert report["final_status"]["material_efficiency"] == 0.8
+    capsys.readouterr()
+
+
+def test_hourly_metrics_include_soiling_and_fleet_size():
+    factory = _factory()
+    factory.time = 1.0
+    factory.energy_system.days_since_cleaning = 4
+    factory.collect_metrics()
+    assert factory.metrics["panel_soiling_days"][-1] == 4
+    assert factory.metrics["agv_count"][-1] == len(factory.transport_system.agv_fleet)
 
 
 def test_replication_manifest_names_the_copy():

@@ -85,6 +85,7 @@ TRANSPORT_PRIORITY_OFFSET = 50
 
 # Maintenance and cleaning
 WEEKLY_CLEANING_INTERVAL_HOURS = 168
+PANEL_CLEANING_INTERVAL_DAYS = 30
 AGV_MAINTENANCE_HOURS = 1.0
 
 # Metric collection
@@ -1252,8 +1253,10 @@ class TransportSystem:
                     # and a heavier load draws more of the vehicle battery.
                     load_factor = 1.0 + (job.quantity / agv["max_load"] if agv["max_load"] else 0.0)
                     congestion = 1.0 + 0.05 * len(self.active_transports)
+                    # A weak battery slows the vehicle. Full charge keeps the nominal pace.
+                    pace = 1.0 if agv["battery_level"] >= 0.5 else 0.5 / max(agv["battery_level"], 0.2)
                     load_time = job.quantity / 1000 * 0.1  # hours
-                    travel_time = job.distance / agv["speed_mps"] / 3600 * congestion
+                    travel_time = job.distance / agv["speed_mps"] / 3600 * congestion * pace
                     unload_time = load_time
 
                     total_time = load_time + travel_time + unload_time
@@ -1910,7 +1913,9 @@ class Factory:
             "tasks_failed": [],
             "active_tasks": [],
             "blocked_tasks": [],
-            "modules": []
+            "modules": [],
+            "panel_soiling_days": [],
+            "agv_count": [],
         }
 
     def _cached_heat(self) -> float:
@@ -2254,6 +2259,9 @@ class Factory:
                 return None
 
         if self.config.get("enable_contamination", True) and task.recipe.cleanroom_class:
+            capable = module_state.spec.cleanroom_capable if module_state.spec else None
+            if module_state.module_id not in self.cleanroom_environments and capable:
+                self.cleanroom_environments[module_state.module_id] = CleanRoomEnvironment(capable)
             if module_state.module_id in self.cleanroom_environments:
                 cleanroom = self.cleanroom_environments[module_state.module_id]
                 if cleanroom.cleanroom_class > task.recipe.cleanroom_class:
@@ -2657,6 +2665,18 @@ class Factory:
             "waste": {
                 key.value: value for key, value in self.waste_stream.waste_inventory.items()
             },
+            "ore_reserves": {key.value: value for key, value in self.ore_reserves.items()},
+            "ore_grade": {key.value: value for key, value in self.ore_grade.items()},
+            "panel_age_days": self.energy_system.panel_age_days,
+            "days_since_cleaning": self.energy_system.days_since_cleaning,
+            "agvs": {
+                agv_id: {
+                    "status": agv["status"],
+                    "battery_level": agv["battery_level"],
+                    "maintenance_hours": agv["maintenance_hours"],
+                }
+                for agv_id, agv in self.transport_system.agv_fleet.items()
+            },
         }
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
@@ -2700,6 +2720,28 @@ class Factory:
         self.waste_stream.waste_inventory = defaultdict(float)
         for name, quantity in payload.get("waste", {}).items():
             self.waste_stream.waste_inventory[ResourceType(name)] = float(quantity)
+        self.ore_reserves = {
+            ResourceType(name): float(quantity)
+            for name, quantity in payload.get("ore_reserves", {}).items()
+        }
+        self.ore_grade = {
+            ResourceType(name): float(grade)
+            for name, grade in payload.get("ore_grade", {}).items()
+        }
+        if "panel_age_days" in payload:
+            self.energy_system.panel_age_days = float(payload["panel_age_days"])
+        if "days_since_cleaning" in payload:
+            self.energy_system.days_since_cleaning = float(payload["days_since_cleaning"])
+        for agv_id, saved in payload.get("agvs", {}).items():
+            agv = self.transport_system.agv_fleet.get(agv_id)
+            if agv is None:
+                self._add_agv()
+                agv = self.transport_system.agv_fleet.get(agv_id)
+            if agv is None:
+                continue
+            agv["status"] = saved.get("status", agv["status"])
+            agv["battery_level"] = float(saved.get("battery_level", agv["battery_level"]))
+            agv["maintenance_hours"] = float(saved.get("maintenance_hours", agv["maintenance_hours"]))
 
     def _add_agv(self) -> None:
         """A new transport module brings one more vehicle, up to 30."""
@@ -2793,65 +2835,61 @@ class Factory:
 
         self.last_metric_time = self.time
 
-        if True:  # Keep indentation for rest of method
-            # Module efficiency
-            avg_efficiency = sum(
-                m.current_efficiency for m in self.module_states.values()
-            ) / len(self.module_states) if self.module_states else 0
+        avg_efficiency = sum(
+            m.current_efficiency for m in self.module_states.values()
+        ) / len(self.module_states) if self.module_states else 0
 
-            # Thermal load
-            thermal_load = self.thermal_system.calculate_module_heat(self.module_states)
+        thermal_load = self.thermal_system.calculate_module_heat(self.module_states)
 
-            # Storage utilization  
-            storage_volume = sum(
-                q/self.storage.get_material_properties(r)[0]
-                for r, q in self.storage.current_inventory.items()
-            )
-            storage_util = storage_volume / self.storage.total_volume_m3 if self.storage.enabled else 0
+        storage_volume = sum(
+            q / self.storage.get_material_properties(r)[0]
+            for r, q in self.storage.current_inventory.items()
+        )
+        storage_util = storage_volume / self.storage.total_volume_m3 if self.storage.enabled else 0
 
-            # Software bugs
-            total_bugs = sum(
-                pkg.get("bug_rate", 0) 
-                for pkg in self.software_system.software_library.values()
-            )
+        total_bugs = sum(
+            pkg.get("bug_rate", 0)
+            for pkg in self.software_system.software_library.values()
+        )
 
-            # Average contamination
-            avg_contamination = 0
-            if self.cleanroom_environments:
-                avg_contamination = sum(
-                    cr.particle_count for cr in self.cleanroom_environments.values()
-                ) / len(self.cleanroom_environments)
+        avg_contamination = 0
+        if self.cleanroom_environments:
+            avg_contamination = sum(
+                cr.particle_count for cr in self.cleanroom_environments.values()
+            ) / len(self.cleanroom_environments)
 
-            self.metrics["time"].append(self.time)
-            self.metrics["energy_generated"].append(
-                self.energy_system.calculate_solar_generation(
-                    self.time % 24, int(self.time / 24)
-                )
+        self.metrics["time"].append(self.time)
+        self.metrics["energy_generated"].append(
+            self.energy_system.calculate_solar_generation(
+                self.time % 24, int(self.time / 24)
             )
-            self.metrics["battery_charge"].append(self.energy_system.battery_charge_kwh)
-            self.metrics["storage_utilization"].append(storage_util)
-            self.metrics["waste_generated"].append(self.waste_stream.get_total_waste())
-            self.metrics["transport_jobs"].append(len(self.transport_system.active_transports))
-            self.metrics["software_bugs"].append(total_bugs)
-            self.metrics["thermal_load"].append(thermal_load)
-            self.metrics["contamination"].append(avg_contamination)
-            self.metrics["module_efficiency"].append(avg_efficiency)
-            recent = [
-                t.actual_output / t.quantity
-                for t in self.completed_tasks[-20:]
-                if t.quantity
-            ]
-            self.metrics["quality_rate"].append(sum(recent) / len(recent) if recent else 0.0)
-            self.metrics["energy_consumed"].append(
-                sum(m.get_power_consumption() for m in self.module_states.values())
-            )
-            self.metrics["tasks_failed"].append(
-                sum(1 for m in self.module_states.values() if m.is_failed)
-            )
-            self.metrics["tasks_completed"].append(len(self.completed_tasks))
-            self.metrics["active_tasks"].append(len(self.active_tasks))
-            self.metrics["blocked_tasks"].append(len(self.blocked_tasks))
-            self.metrics["modules"].append(len(self.module_states))
+        )
+        self.metrics["battery_charge"].append(self.energy_system.battery_charge_kwh)
+        self.metrics["storage_utilization"].append(storage_util)
+        self.metrics["waste_generated"].append(self.waste_stream.get_total_waste())
+        self.metrics["transport_jobs"].append(len(self.transport_system.active_transports))
+        self.metrics["software_bugs"].append(total_bugs)
+        self.metrics["thermal_load"].append(thermal_load)
+        self.metrics["contamination"].append(avg_contamination)
+        self.metrics["module_efficiency"].append(avg_efficiency)
+        recent = [
+            t.actual_output / t.quantity
+            for t in self.completed_tasks[-20:]
+            if t.quantity
+        ]
+        self.metrics["quality_rate"].append(sum(recent) / len(recent) if recent else 0.0)
+        self.metrics["energy_consumed"].append(
+            sum(m.get_power_consumption() for m in self.module_states.values())
+        )
+        self.metrics["tasks_failed"].append(
+            sum(1 for m in self.module_states.values() if m.is_failed)
+        )
+        self.metrics["tasks_completed"].append(len(self.completed_tasks))
+        self.metrics["active_tasks"].append(len(self.active_tasks))
+        self.metrics["blocked_tasks"].append(len(self.blocked_tasks))
+        self.metrics["modules"].append(len(self.module_states))
+        self.metrics["panel_soiling_days"].append(self.energy_system.days_since_cleaning)
+        self.metrics["agv_count"].append(len(self.transport_system.agv_fleet))
 
     def simulate_step(self, duration_hours: float = 0.1):
         """Single ultra-realistic simulation step"""
@@ -2859,6 +2897,10 @@ class Factory:
         # Update energy
         hour_of_day = self.time % 24
         day_of_year = int(self.time / 24) % 365
+
+        if self.energy_system.days_since_cleaning >= PANEL_CLEANING_INTERVAL_DAYS:
+            self.energy_system.wash_panels()
+            self.log("Solar panels washed")
 
         solar_generation = self.energy_system.calculate_solar_generation(hour_of_day, day_of_year)
 
@@ -3046,12 +3088,12 @@ class Factory:
         print(f"Transport Jobs Completed: {len(self.transport_system.completed_transports)}")
         print(f"Software Packages Developed: {len(self.software_system.software_library)}")
 
-        # Calculate material efficiency
-        total_input = sum(self.storage.current_inventory.values())
+        produced = sum(task.actual_output for task in self.completed_tasks)
         total_waste = self.waste_stream.get_total_waste()
-        if total_input + total_waste > 0:
-            material_efficiency = total_input / (total_input + total_waste)
-            print(f"Material Efficiency: {material_efficiency:.1%}")
+        material_efficiency = (
+            produced / (produced + total_waste) if produced + total_waste > 0 else 0.0
+        )
+        print(f"Material Efficiency: {material_efficiency:.1%}")
 
         # Save results
         results = {
@@ -3069,6 +3111,7 @@ class Factory:
                     for module_type in MODULE_SPECS.keys()
                 },
                 "waste_total": self.waste_stream.get_total_waste(),
+                "material_efficiency": material_efficiency,
                 "transport_completed": len(self.transport_system.completed_transports),
                 "software_packages": len(self.software_system.software_library)
             },
@@ -3165,6 +3208,10 @@ class EnergySystem:
         )
 
         return max(0, actual_generation)
+
+    def wash_panels(self) -> None:
+        """Clear dust. Generation uses days_since_cleaning while weather is on."""
+        self.days_since_cleaning = 0.0
 
     def update_battery(self, energy_delta_kwh: float, duration_hours: float) -> float:
         """Update battery state"""
