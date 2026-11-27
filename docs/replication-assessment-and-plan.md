@@ -210,7 +210,9 @@ Work is ordered. A package names the gap it closes, the files it may edit, and a
 
 ### Phase 0 — viewer, done
 
-`factory_console.py` and `tests/unit/test_factory_console.py`. Done when `python3 -m pytest tests/unit/test_factory_console.py tests/unit/test_recipe_coverage.py -q --override-ini="addopts="` passes. The recipe test is the guard that the five missing inputs are still missing. Do not "fix" them inside the viewer.
+- Gap: `Factory.run_simulation` prints a fixed banner, and `analyze_factory_sim.py` needs matplotlib. There was no clickable readout of `factory_simulation_log.json`.
+- Files: `factory_console.py`, `tests/unit/test_factory_console.py`.
+- Done when: `python3 -m pytest tests/unit/test_factory_console.py tests/unit/test_recipe_coverage.py -q --override-ini="addopts="` passes. The recipe test is the guard that the five missing inputs are still missing. Do not "fix" them inside the viewer. The console does not import `Factory`.
 
 ### Phase 1 — one operable copy
 
@@ -288,21 +290,25 @@ Depends on phase 1. Do not start two of them on `self_replicating_factory_sim.py
 
 **Package 4B. Spatial search.** Parallel with 4A.
 
+- Gap: transport distance uses the static grid in `TransportSystem._generate_layout`. There is no search over floor positions.
 - Files: `layout_search.py` (new), `tests/unit/test_layout_search.py` (new).
 - Done when: given names and flows, the function returns positions whose total Manhattan traffic is less than or equal to the current grid on a fixed example.
 
 **Package 4C. Cost model.** Parallel with 4A and 4B.
 
+- Gap: economic modeling is absent. Recipes carry energy and time, and no price.
 - Files: `economics.py` (new), `tests/unit/test_economics.py` (new).
 - Done when: a pure function prices a recipe from a rate table supplied by the test.
 
 **Package 4D. Spec search.** Parallel with 4A–4C.
 
+- Gap: spec optimization is absent. Nothing searches a spec for a better numeric setting.
 - Files: `spec_search.py` (new), `tests/unit/test_spec_search.py` (new).
 - Done when: the search returns the best of a bounded number of trials scored by a caller-supplied function, and it does not call `run_simulation`.
 
 **Package 4E. Multi-factory.** After 4A.
 
+- Gap: multi-factory production is absent. One `Factory` is the whole run.
 - Files: `multi_factory.py` (new), `tests/unit/test_multi_factory.py` (new).
 - Done when: two `Factory` objects exchange one named shipment through an explicit transfer function.
 
