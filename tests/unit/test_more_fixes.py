@@ -257,6 +257,125 @@ def test_named_materials_are_inputs_to_a_downstream_recipe():
     assert any(recipe.output == ResourceType.FURNACE_ELEMENT for recipe in RECIPES)
 
 
+def test_oversized_load_does_not_block_the_transport_queue():
+    transport = TransportSystem({"agv_fleet_size": 1})
+    heavy = transport.schedule_transport("storage", "assembly", ResourceType.STEEL, 2500, 1)
+    small = transport.schedule_transport("storage", "mining", ResourceType.IRON_ORE, 50, 2)
+    transport.process_transport_queue(0.0)
+    assert small.via_conveyor or small.assigned_vehicle
+    assert heavy.job_id not in transport.active_transports
+    assert any(item[2].job_id == heavy.job_id for item in transport.transport_queue)
+
+
+def test_chemical_module_steel_is_split_across_agvs():
+    factory = _factory()
+    factory.config["enable_thermal_management"] = False
+    factory.energy_system.battery_charge_kwh = 1e9
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.CHEMICAL_MODULE)
+    task = Task("chem", 1, ResourceType.CHEMICAL_MODULE, 1, recipe)
+    assert factory.process_task(task) is False
+    assert task.status == "awaiting_transport"
+    steel = [
+        job for _priority, _job_id, job in factory.transport_system.transport_queue
+        if job.resource_type == ResourceType.STEEL
+    ]
+    assert len(steel) >= 2
+    assert abs(sum(job.quantity for job in steel) - 2500) < 1e-6
+    assert all(job.quantity <= 2000 for job in steel)
+
+
+def test_transport_job_ids_stay_unique_after_the_queue_drains():
+    transport = TransportSystem({"agv_fleet_size": 1})
+    first = transport.schedule_transport("mining", "refining", ResourceType.STEEL, 100, 1)
+    transport.process_transport_queue(0.0)
+    second = transport.schedule_transport("mining", "refining", ResourceType.STEEL, 100, 1)
+    assert first.job_id != second.job_id
+
+
+def test_trimmed_transport_log_still_counts_as_delivered():
+    factory = _factory()
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.STEEL)
+    task = Task("steel", 1, ResourceType.STEEL, recipe.output_quantity, recipe)
+    job = factory.transport_system.schedule_transport(
+        "storage", "refining", ResourceType.IRON_ORE, 10, 1
+    )
+    task.transport_jobs = [job.job_id]
+    factory.transport_system.process_transport_queue(0.0)
+    factory.transport_system.update_active_transports(job.completion_time or 0.0)
+    factory.transport_system.completed_transports.clear()
+    assert factory._inputs_delivered(task)
+
+
+def test_solvent_can_be_stored_beside_ore():
+    from self_replicating_factory_sim import StorageSystem
+    store = StorageSystem(1000, 1000)
+    assert store.add_resource(ResourceType.IRON_ORE, 10)
+    ok, reason = store.can_store(ResourceType.ORGANIC_SOLVENT, 10)
+    assert ok, reason
+
+
+def test_setup_product_is_recorded_only_when_the_task_starts():
+    factory = _factory()
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.SILICON_ORE)
+    task = Task("ore", 1, ResourceType.SILICON_ORE, 10, recipe)
+    module = factory.module_states["mining_001"]
+    factory.calculate_production_parameters(task, module)
+    assert module.last_product_type is None
+    assert factory.process_task(task) is True
+    assert module.last_product_type == ResourceType.SILICON_ORE
+
+
+def test_finished_output_does_not_create_a_fake_haul():
+    factory = _factory()
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.SILICON_ORE)
+    task = Task("done", 1, ResourceType.SILICON_ORE, 1, recipe)
+    task.status = "active"
+    task.assigned_module = "mining_001"
+    task.completion_time = 0
+    task.actual_output = 1
+    task.waste_generated = {}
+    factory.active_tasks[task.task_id] = task
+    factory.update_active_tasks()
+    assert task.status == "completed"
+    assert factory.transport_system.transport_queue == []
+
+
+def test_checkpoint_restores_waste(tmp_path):
+    factory = _factory()
+    factory.waste_stream.add_waste(ResourceType.STEEL, 4.5)
+    path = tmp_path / "waste.json"
+    factory.save_checkpoint(str(path))
+    restored = _factory()
+    restored.load_checkpoint(str(path))
+    assert restored.waste_stream.waste_inventory[ResourceType.STEEL] == 4.5
+
+
+def test_finished_targets_are_not_queued_again_and_the_run_stops(capsys):
+    factory = _factory()
+    for target in factory.replication_targets():
+        factory.completed_by_output[target] = 1
+    factory.run_simulation(max_hours=5, max_wall_time_seconds=20)
+    assert factory.time < 1.0
+    assert factory.task_queue == []
+    assert "ULTRA-REALISTIC REPLICATION COMPLETE" in capsys.readouterr().out
+
+
+def test_energy_block_is_not_a_permanent_stall():
+    factory = _factory()
+    from self_replicating_factory_sim import RECIPES
+    recipe = next(r for r in RECIPES if r.output == ResourceType.SILICON_ORE)
+    task = Task("wait", 1, ResourceType.SILICON_ORE, 1, recipe)
+    task.status = "blocked_energy"
+    factory.blocked_tasks[task.task_id] = task
+    assert factory._permanently_stuck() is False
+    task.status = "blocked_resources"
+    assert factory._permanently_stuck() is True
+
+
 def test_diagram_uses_recipe_inputs_for_refining():
     from visualize_factory_system import FactoryVisualizer, ResourceType as VizType
     visualizer = FactoryVisualizer()

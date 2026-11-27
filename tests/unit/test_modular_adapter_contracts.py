@@ -1,5 +1,7 @@
 """Modular factory can tick without calling missing methods."""
 
+import json
+
 from modular_factory_adapter import ModularFactory, ModularFactoryBridge, SoftwareSystemWrapper
 from modular_framework import EventBus, SimulationContext, SubsystemConfig, UpdateStrategy
 from self_replicating_factory_sim import ResourceType
@@ -46,6 +48,17 @@ def test_bridge_hooks_simulate_step():
     assert factory.simulate_step.__name__ == "wrapped_step"
     factory.simulate_step(0.1)
     assert factory.time == 0.1
+
+
+def test_modular_report_is_json(capsys):
+    factory = ModularFactory({"initial_solar_capacity_kw": 50, "enable_weather": False})
+    for target in factory._ensure_engine().replication_targets():
+        factory.engine.completed_by_output[target] = 1
+    factory._targets_queued = True
+    result = factory.run_simulation(max_hours=0.2, time_step=0.1)
+    json.dumps(result)
+    assert isinstance(result["event_history"], list)
+    capsys.readouterr()
 
 
 def test_spec_recipes_install_on_the_engine():

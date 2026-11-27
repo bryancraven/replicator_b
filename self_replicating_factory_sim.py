@@ -1121,6 +1121,8 @@ class TransportSystem:
         self.transport_queue = []
         self.active_transports: Dict[str, TransportJob] = {}
         self.completed_transports = []
+        self.completed_transport_ids: Set[str] = set()
+        self._job_counter = 0
 
         # AGV fleet
         self.agv_fleet = {}
@@ -1176,7 +1178,8 @@ class TransportSystem:
                           resource: ResourceType, quantity: float,
                           priority: int = 100) -> Optional[TransportJob]:
         """Schedule a transport job"""
-        job_id = f"transport_{len(self.transport_queue):06d}"
+        self._job_counter += 1
+        job_id = f"transport_{self._job_counter:06d}"
 
         distance = self.calculate_distance(from_module, to_module)
 
@@ -1193,6 +1196,11 @@ class TransportSystem:
         heapq.heappush(self.transport_queue, (priority, job_id, job))
         return job
 
+    def max_payload(self) -> float:
+        """Heaviest single load an AGV in this fleet can carry."""
+        loads = [agv["max_load"] for agv in self.agv_fleet.values() if agv["max_load"] > 0]
+        return min(loads) if loads else 2000.0
+
     def find_available_agv(self, load_weight: float) -> Optional[str]:
         """Find an available AGV with sufficient capacity"""
         for agv_id, agv in self.agv_fleet.items():
@@ -1206,9 +1214,16 @@ class TransportSystem:
         """Process pending transport jobs"""
         jobs_started = 0
         max_starts = 5
+        deferred = []
+        payload = self.max_payload()
 
         while self.transport_queue and jobs_started < max_starts:
             priority, job_id, job = heapq.heappop(self.transport_queue)
+
+            # A load no vehicle can lift must not sit at the head of the queue.
+            if job.quantity > payload + 1e-9:
+                deferred.append((priority, job_id, job))
+                continue
 
             # Small loads ride the conveyor when the belt is long enough.
             conveyor_length = float(self.config.get("conveyor_length_m", 500))
@@ -1253,9 +1268,12 @@ class TransportSystem:
                     jobs_started += 1
 
                 else:
-                    # No AGV available, put back in queue
+                    # No AGV is free right now. Keep this job at the head.
                     heapq.heappush(self.transport_queue, (priority, job_id, job))
                     break
+
+        for item in deferred:
+            heapq.heappush(self.transport_queue, item)
 
     def update_active_transports(self, current_time: float):
         """Update active transport jobs"""
@@ -1272,7 +1290,10 @@ class TransportSystem:
                     agv["maintenance_hours"] += job.completion_time - job.start_time
 
                 self.completed_transports.append(job)
+                self.completed_transport_ids.add(job_id)
                 completed.append(job_id)
+                if len(self.completed_transports) > 200:
+                    self.completed_transports = self.completed_transports[-200:]
 
                 if job.via_conveyor:
                     self.conveyor_utilization = max(0, self.conveyor_utilization - job.quantity / self.conveyor_capacity)
@@ -1661,11 +1682,10 @@ class StorageSystem:
             return (False, "WEIGHT_EXCEEDED")
 
         # Check temperature compatibility
-        if self.temperature_controlled:
-            for stored_resource in self.current_inventory:
-                stored_temp = self.get_material_properties(stored_resource)[1]
-                if abs(stored_temp - req_temp) > 10:
-                    return (False, "TEMPERATURE_INCOMPATIBLE")
+        # One warehouse setpoint. Pairwise checks rejected organic solvent
+        # (10 C) whenever any room-temperature ore was already stored.
+        if self.temperature_controlled and abs(req_temp - 25.0) > 20.0:
+            return (False, "TEMPERATURE_INCOMPATIBLE")
 
         return (True, "OK")
 
@@ -1945,6 +1965,10 @@ class Factory:
         """Enqueue one task for each replication target."""
         created = []
         for module in self.replication_targets():
+            if self.completed_by_output.get(module, 0) > 0:
+                continue
+            if self._find_open_task(module, 1) is not None:
+                continue
             task = self.create_production_task(module, 1, priority=1)
             if task:
                 created.append(task)
@@ -1956,6 +1980,20 @@ class Factory:
         if not targets:
             return False
         return all(self.completed_by_output.get(module, 0) > 0 for module in targets)
+
+    def _permanently_stuck(self) -> bool:
+        """True when nothing is running and every block can only clear by new work."""
+        if self.active_tasks or self.task_queue or not self.blocked_tasks:
+            return False
+        waiting_on_time = {
+            "blocked_energy",
+            "blocked_thermal",
+            "blocked_module",
+            "awaiting_transport",
+            "awaiting_storage",
+            "blocked_constraints",
+        }
+        return all(task.status not in waiting_on_time for task in self.blocked_tasks.values())
 
     def _find_open_task(self, output: ResourceType, quantity: float) -> Optional[Task]:
         """Return an in-flight task that already covers this quantity."""
@@ -1971,7 +2009,7 @@ class Factory:
             return True
         if not task.transport_jobs:
             return False
-        finished = {job.job_id for job in self.transport_system.completed_transports}
+        finished = self.transport_system.completed_transport_ids
         return all(job_id in finished for job_id in task.transport_jobs)
 
     def _apply_learning(self, task: Task, process_time: float) -> float:
@@ -2139,7 +2177,6 @@ class Factory:
         # Setup time for product changeover
         if module_state.last_product_type != task.output:
             result["setup_time"] = module_state.spec.setup_time
-            module_state.last_product_type = task.output
 
         # Batch processing constraints
         if self.config.get("enable_batch_processing", True):
@@ -2326,17 +2363,24 @@ class Factory:
             and not self._inputs_delivered(task)
         ):
             if not task.transport_jobs:
+                payload = self.transport_system.max_payload()
                 for input_resource, input_qty in task.recipe.inputs.items():
                     required = input_qty * task.quantity / task.recipe.output_quantity
-                    transport_job = self.transport_system.schedule_transport(
-                        "storage",
-                        module_state.module_type,
-                        input_resource,
-                        required,
-                        task.priority + 10,
-                    )
-                    if transport_job:
-                        task.transport_jobs.append(transport_job.job_id)
+                    remaining = required
+                    while remaining > 1e-9:
+                        chunk = remaining if payload <= 0 else min(remaining, payload)
+                        transport_job = self.transport_system.schedule_transport(
+                            "storage",
+                            module_state.module_type,
+                            input_resource,
+                            chunk,
+                            task.priority + 10,
+                        )
+                        if transport_job:
+                            task.transport_jobs.append(transport_job.job_id)
+                        remaining -= chunk
+                        if payload <= 0:
+                            break
             task.status = "awaiting_transport"
             self.blocked_tasks[task.task_id] = task
             return False
@@ -2364,6 +2408,7 @@ class Factory:
         task.waste_generated = production_params["waste_generated"]
 
         module_state.current_task = task.task_id
+        module_state.last_product_type = task.output
         module_state.setup_end_time = self.time + task.setup_time
 
         # Consume inputs
@@ -2410,18 +2455,10 @@ class Factory:
                     activity_level = task.quantity / 100  # Normalized
                     cleanroom.update_contamination(activity_level, hours_operated)
 
-                # Add waste to stream
+                # Add waste to stream. Output is posted straight into storage;
+                # a second haul would not deliver it and would block real jobs.
                 for waste_type, waste_qty in task.waste_generated.items():
                     self.waste_stream.add_waste(waste_type, waste_qty)
-
-                # Schedule output transport to storage
-                output_transport = self.transport_system.schedule_transport(
-                    module_state.module_type,
-                    "storage",
-                    task.output,
-                    task.actual_output,
-                    50  # Lower priority for output
-                )
 
                 module_state.current_task = None
 
@@ -2540,6 +2577,9 @@ class Factory:
             "completed_by_output": {
                 key.value: value for key, value in self.completed_by_output.items()
             },
+            "waste": {
+                key.value: value for key, value in self.waste_stream.waste_inventory.items()
+            },
         }
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
@@ -2580,6 +2620,9 @@ class Factory:
         self.completed_by_output = defaultdict(int)
         for name, count in payload.get("completed_by_output", {}).items():
             self.completed_by_output[ResourceType(name)] = int(count)
+        self.waste_stream.waste_inventory = defaultdict(float)
+        for name, quantity in payload.get("waste", {}).items():
+            self.waste_stream.waste_inventory[ResourceType(name)] = float(quantity)
 
     def schedule_maintenance(self, module_id: str):
         """Schedule maintenance for a module"""
@@ -2839,11 +2882,23 @@ class Factory:
 
             self.simulate_step(0.1)
 
+            if self.replication_complete():
+                print("\n✅ ULTRA-REALISTIC REPLICATION COMPLETE!")
+                break
+
+            if self._permanently_stuck():
+                print("\n⚠️ SIMULATION STUCK - Blocked tasks cannot proceed")
+                blocked_reasons = defaultdict(int)
+                for task in self.blocked_tasks.values():
+                    blocked_reasons[task.status] += 1
+                for reason, count in blocked_reasons.items():
+                    print(f"    {reason}: {count} tasks")
+                break
+
             # Progress report at regular intervals
             if self.time - last_report >= PROGRESS_REPORT_INTERVAL_HOURS:
                 last_report = self.time
 
-                # Calculate comprehensive metrics
                 active = len(self.active_tasks)
                 blocked = len(self.blocked_tasks)
                 completed = len(self.completed_tasks)
@@ -2851,7 +2906,6 @@ class Factory:
                 transport_active = len(self.transport_system.active_transports)
                 waste_total = self.waste_stream.get_total_waste()
 
-                # Module health
                 failed_modules = sum(1 for m in self.module_states.values() if m.is_failed)
                 avg_efficiency = sum(
                     m.current_efficiency for m in self.module_states.values()
@@ -2864,21 +2918,6 @@ class Factory:
                 print(f"  Waste: {waste_total:.1f} tons total")
                 print(f"  Avg Efficiency: {avg_efficiency:.1%}")
                 print(f"  Battery: {self.energy_system.battery_charge_kwh:.1f} kWh")
-
-                if self.replication_complete():
-                    print("\n✅ ULTRA-REALISTIC REPLICATION COMPLETE!")
-                    break
-
-                # Check if stuck
-                if active == 0 and len(self.task_queue) == 0 and blocked > 0:
-                    print("\n⚠️ SIMULATION STUCK - Blocked tasks cannot proceed")
-                    # Print blocked reasons
-                    blocked_reasons = defaultdict(int)
-                    for task in self.blocked_tasks.values():
-                        blocked_reasons[task.status] += 1
-                    for reason, count in blocked_reasons.items():
-                        print(f"    {reason}: {count} tasks")
-                    break
 
         # Final report
         return self.generate_final_report()

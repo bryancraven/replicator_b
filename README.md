@@ -75,6 +75,8 @@ python3 factory_console.py
 python3 factory_console.py --serve   # http://127.0.0.1:8765
 ```
 
+The behavior the tests lock in is written up in `docs/replication-assessment-and-plan.md`. A run is finished when each requested module product has been stored, when every remaining task is blocked on materials or dependencies and nothing is running, or when time or the wall clock runs out. Input shipments larger than one AGV are split. Finished goods go into storage without a second trip. The yard console reads the log. It does not step the factory.
+
 ### Spec-Based Configuration (NEW)
 ```bash
 # Default simulation (ultra-realistic with 250+ components)

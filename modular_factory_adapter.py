@@ -638,6 +638,18 @@ class ModularFactory:
     def _generate_final_report(self) -> Dict:
         """Generate final simulation report"""
         engine = getattr(self, "engine", None)
+        history = []
+        for event in self.event_bus.get_history()[:100]:
+            data = getattr(event, "data", {}) or {}
+            history.append({
+                "type": event.type.value if hasattr(event.type, "value") else str(event.type),
+                "source": getattr(event, "source", ""),
+                "timestamp": getattr(event, "timestamp", 0.0),
+                "data": {
+                    key: value if isinstance(value, (int, float, str, bool, type(None))) else str(value)
+                    for key, value in data.items()
+                },
+            })
         return {
             "simulation_time": engine.time if engine is not None else self.time,
             "completed_tasks": len(engine.completed_tasks) if engine is not None else 0,
@@ -646,7 +658,7 @@ class ModularFactory:
             "final_metrics": self.orchestrator.get_metrics(),
             "final_state": self.orchestrator.get_state(),
             "metrics_history": self.metrics_history,
-            "event_history": self.event_bus.get_history()[:100]
+            "event_history": history,
         }
 
     def add_custom_subsystem(self, name: str, subsystem: ISubsystem,

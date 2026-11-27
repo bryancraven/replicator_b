@@ -41,13 +41,8 @@ def test_task_does_not_consume_input_until_transport_finishes():
     assert factory.storage.current_inventory[ResourceType.STEEL] == stock_before
     assert task.transport_jobs
 
-    factory.transport_system.completed_transports.extend(
-        [job for _, _, job in list(factory.transport_system.transport_queue)]
-    )
-    # Jobs were queued, not yet moved to completed. Mark the scheduled jobs done.
-    factory.transport_system.completed_transports = []
-    for job_id in task.transport_jobs:
-        factory.transport_system.completed_transports.append(type("J", (), {"job_id": job_id})())
+    # Jobs were queued, not yet moved. Record them as delivered.
+    factory.transport_system.completed_transport_ids.update(task.transport_jobs)
     task.status = "queued"
     factory.blocked_tasks.pop(task.task_id, None)
     assert factory.process_task(task) is True
