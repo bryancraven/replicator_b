@@ -22,6 +22,7 @@ from exceptions import (
     ModuleNotFoundError,
     TaskError,
     TaskValidationError,
+    TaskBlockedError,
     ConfigurationError,
     InvalidConfigurationError,
     SimulationError,

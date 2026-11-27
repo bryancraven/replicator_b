@@ -263,6 +263,53 @@ class DynamicSoftwareProductionSystem(ResourceEnumMixin):
 
         return self.software_library[software_type]
 
+    def calculate_software_reliability(self, software_type) -> float:
+        """Reliability is 1 - bug_rate when a package exists, else 0.95 or 1.0."""
+        package = self._find_software_package(software_type)
+        if isinstance(package, dict) and "bug_rate" in package:
+            reliability = 1.0 - package["bug_rate"]
+            return max(0.0, min(1.0, reliability))
+
+        if software_type not in self.bug_rates:
+            return 1.0
+
+        return 0.95
+
+    def _find_software_package(self, software_type):
+        """Package stored under the type, or under a versioned library key."""
+        direct = self.software_library.get(software_type)
+        if isinstance(direct, dict):
+            return direct
+
+        value = getattr(software_type, "value", None)
+        if not isinstance(value, str):
+            return None
+
+        version = self.version_counter.get(software_type, 0)
+        if version:
+            versioned = self.software_library.get(f"{value}_v{version}.0")
+            if isinstance(versioned, dict):
+                return versioned
+
+        prefix = f"{value}_v"
+        best_key = None
+        best_num = None
+        for key, pkg in self.software_library.items():
+            if not isinstance(key, str) or not isinstance(pkg, dict):
+                continue
+            if not key.startswith(prefix):
+                continue
+            try:
+                num = float(key[len(prefix):])
+            except ValueError:
+                continue
+            if best_num is None or num > best_num:
+                best_num = num
+                best_key = key
+        if best_key is None:
+            return None
+        return self.software_library[best_key]
+
 
 # ===============================================================================
 # DYNAMIC STORAGE SYSTEM

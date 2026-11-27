@@ -17,6 +17,7 @@ from exceptions import (
 )
 
 # Import custom subsystems to register them
+import custom_subsystems  # noqa: F401  registration side effect
 
 # Configure module logger
 logger = logging.getLogger(__name__)

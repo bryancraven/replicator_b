@@ -25,10 +25,6 @@ checkpoint_*.json
 simulation_state.json
 final_factory_state.json
 
-# Test files
-test_*.py
-*_test.py
-
 # Local configuration overrides
 configs/local_*.json
 configs/my_*.json
