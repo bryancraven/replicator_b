@@ -310,7 +310,7 @@ Async subsystem updates stay out of these packages until 2A has one runner. Addi
 
 ## Suggested order for a group
 
-1. Keep the phase 0 console tests green. Leave the five missing inputs failing `test_recipe_coverage` until package 1A.
+1. Keep `test_recipe_coverage` passing. It passes while `MICROPROCESSOR`, `MEMORY_CHIP`, `POWER_REGULATOR`, `BATTERY_CELL`, and `CONVEYOR_SYSTEM` still have no recipe. Package 1A updates that test when those recipes exist.
 2. Start 1A, 1B, and 1C together.
 3. After 1A merges, start 2A and 2B together.
 4. Start 3B, 3C, and 3D together. Start 3A only when 1A's owner is free.
