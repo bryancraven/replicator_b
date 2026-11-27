@@ -71,6 +71,31 @@ def test_text_command_prints_the_log(tmp_path, capsys):
     assert "silicon_ore" in captured.out
 
 
+def test_readout_reloads_when_the_log_file_changes(tmp_path):
+    path = tmp_path / "log.json"
+    path.write_text(json.dumps(_log()), encoding="utf-8")
+    readout = build_readout(json.loads(path.read_text(encoding="utf-8")))
+    server = make_server(readout, "127.0.0.1", 0, str(path))
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=2)
+        connection.request("GET", "/")
+        assert connection.getresponse().status == 200
+        connection.request("GET", "/readout")
+        first = json.loads(connection.getresponse().read().decode("utf-8"))
+        assert first["completed"] == 1
+        updated = _log()
+        updated["final_status"]["completed_tasks"] = 4
+        path.write_text(json.dumps(updated), encoding="utf-8")
+        connection.request("GET", "/readout")
+        second = json.loads(connection.getresponse().read().decode("utf-8"))
+        assert second["completed"] == 4
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_serve_returns_the_page_and_json():
     readout = build_readout(_log())
     server = make_server(readout, "127.0.0.1", 0)

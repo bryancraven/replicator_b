@@ -1,3 +1,4 @@
+# Every input below is also a recipe output.
 recipes:
   # Raw material extraction (per ton)
   - output: SILICON_ORE

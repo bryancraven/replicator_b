@@ -3,6 +3,7 @@ metadata:
   version: "1.0.0"
   description: "Simplified factory with ~50 essential components for faster simulation"
   author: "Factory Simulation Team"
+  inputs_closed: true
 
 resources:
   # Raw materials

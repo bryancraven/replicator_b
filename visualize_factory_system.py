@@ -5,11 +5,18 @@ Generates intuitive flow diagrams showing material flow through production stage
 """
 
 import json
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Circle
-import numpy as np
 from enum import Enum
+
+try:
+    import matplotlib.pyplot as plt
+    import matplotlib.patches as mpatches
+    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Circle
+    import numpy as np
+except ImportError:  # drawing is optional for tests that only need levels
+    plt = None
+    mpatches = None
+    FancyBboxPatch = FancyArrowPatch = Circle = None
+    np = None
 
 class ResourceType(Enum):
     """Resource types matching main simulation"""
@@ -581,6 +588,21 @@ def main():
     print("Generated files:")
     print("  • factory_system_diagram.png - System architecture overview")
     print("  • factory_production_graph.png - Detailed production dependencies")
+
+
+from self_replicating_factory_sim import RECIPES, ResourceType as SimulationResourceType
+
+
+def build_resource_levels():
+    """Map every built-in recipe output to a drawing level."""
+    levels = {}
+    for recipe in RECIPES:
+        levels[recipe.output] = 3
+        levels[getattr(recipe.output, "value", recipe.output)] = 3
+    return levels
+
+
+resource_levels = build_resource_levels()
 
 
 if __name__ == "__main__":

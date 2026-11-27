@@ -53,9 +53,14 @@ class TransportSystemWrapper(SubsystemBase):
             return {}
 
         # Process transport queue
-        completed_jobs = []
-        if hasattr(self.transport_system, 'process_transport_queue'):
-            completed_jobs = self.transport_system.process_transport_queue(delta_time)
+        before = len(self.transport_system.completed_transports)
+        if hasattr(self.transport_system, "process_transport_queue"):
+            self.transport_system.process_transport_queue(context.time)
+        if hasattr(self.transport_system, "update_active_transports"):
+            self.transport_system.update_active_transports(context.time)
+        if hasattr(self.transport_system, "maintain_agvs"):
+            self.transport_system.maintain_agvs(context.time)
+        completed_jobs = self.transport_system.completed_transports[before:]
 
         # Update metrics
         self.metrics["active_transports"] = len(self.transport_system.active_transports)
@@ -87,7 +92,7 @@ class TransportSystemWrapper(SubsystemBase):
                 to_module=event.data.get("to_module"),
                 resource=event.data.get("resource"),
                 quantity=event.data.get("quantity", 0),
-                distance=event.data.get("distance", 10)
+                priority=event.data.get("priority", 100),
             )
             if job:
                 self.publish_event(EventType.TRANSPORT_STARTED, {"job": job})
@@ -161,6 +166,7 @@ class ThermalSystemWrapper(SubsystemBase):
         super().initialize(config, event_bus)
         thermal_config = {
             "ambient_temperature": config.get("ambient_temperature", 25),
+            "factory_area_m2": config.get("factory_area_m2", 20000),
             "enable_thermal_management": config.get("enable_thermal_management", True)
         }
         self.thermal_system = ThermalManagementSystem(thermal_config)
@@ -182,14 +188,14 @@ class ThermalSystemWrapper(SubsystemBase):
 
         # Update metrics
         self.metrics["total_heat_generation"] = total_heat
-        self.metrics["cooling_required"] = self.thermal_system.calculate_cooling_required(total_heat)
+        self.metrics["cooling_required"] = self.thermal_system.calculate_cooling_requirement(total_heat)
         self.metrics["within_thermal_limits"] = within_limits
 
         # Publish event if thermal limits exceeded
         if not within_limits:
             self.publish_event(EventType.THERMAL_LIMIT_REACHED, {
                 "heat_generation": total_heat,
-                "cooling_capacity": self.thermal_system.config.get("cooling_capacity", 1000)
+                "cooling_capacity": self.thermal_system.cooling_capacity
             })
 
         return {
@@ -228,7 +234,7 @@ class SoftwareSystemWrapper(SubsystemBase):
         avg_reliability = 0
         if self.software_system.software_library:
             avg_reliability = sum(
-                pkg["reliability"] for pkg in self.software_system.software_library.values()
+                1.0 - pkg.get("bug_rate", 0) for pkg in self.software_system.software_library.values()
             ) / len(self.software_system.software_library)
 
         # Update metrics
@@ -272,7 +278,7 @@ class CleanroomWrapper(SubsystemBase):
         rooms_needing_cleaning = []
 
         for room_id, room in self.cleanrooms.items():
-            room.update_contamination(delta_time)
+            room.update_contamination(1.0, delta_time)
             total_contamination += room.particle_count
 
             if room.time_since_cleaning > self.cleaning_interval:
@@ -393,18 +399,12 @@ class EnergySystemWrapper(SubsystemBase):
             return {}
 
         # Generate solar energy
-        generated = self.energy_system.generate_solar_energy(
-            context.time, delta_time
+        generated = self.energy_system.calculate_solar_generation(
+            context.time % 24,
+            int(context.time / 24) % 365,
         )
-
-        # Update battery charge
-        self.energy_system.battery_charge_kwh = min(
-            self.energy_system.battery_charge_kwh + generated * delta_time,
-            self.energy_system.battery_capacity_kwh
-        )
-
-        # Calculate available energy
-        available = self.energy_system.get_available_energy(delta_time)
+        self.energy_system.update_battery(generated * delta_time, delta_time)
+        available = self.energy_system.battery_charge_kwh
 
         # Update metrics
         self.metrics["solar_generation"] = generated
@@ -441,6 +441,9 @@ class ModularFactory:
 
     def __init__(self, orchestrator: SubsystemOrchestrator = None,
                  config_manager: ConfigManager = None):
+        if isinstance(orchestrator, dict) and config_manager is None:
+            config_manager = ConfigManager(base_config=orchestrator)
+            orchestrator = None
         self.orchestrator = orchestrator or SubsystemOrchestrator()
         self.config_manager = config_manager or ConfigManager()
         self.event_bus = self.orchestrator.event_bus
@@ -689,14 +692,13 @@ class ModularFactoryBridge:
         self.original_factory.software_system = software_wrapper.software_system
 
         # Add update hooks
-        original_step = self.original_factory.simulation_step
+        original_step = self.original_factory.simulate_step
 
         def wrapped_step(time_step):
-            # Update modular subsystems
             context = SimulationContext(
                 time=self.original_factory.time,
                 delta_time=time_step,
-                resources=dict(self.original_factory.storage),
+                resources=dict(self.original_factory.storage.current_inventory),
                 modules=self.original_factory.module_states,
                 tasks=list(self.original_factory.task_queue)
             )
@@ -760,7 +762,7 @@ if __name__ == "__main__":
     bridge = ModularFactoryBridge()
     hybrid_factory = bridge.create_hybrid_factory()
 
-    print(f"✅ Created hybrid factory with {len(hybrid_factory.modules)} modules")
+    print(f"✅ Created hybrid factory with {len(hybrid_factory.module_states)} modules")
     print(f"   Transport system: {'✓' if hybrid_factory.transport_system else '✗'}")
     print(f"   Waste system: {'✓' if hybrid_factory.waste_stream else '✗'}")
     print(f"   Thermal system: {'✓' if hybrid_factory.thermal_system else '✗'}")

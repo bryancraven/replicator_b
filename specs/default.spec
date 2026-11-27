@@ -3,6 +3,8 @@ metadata:
   version: "1.0.0"
   description: "Complete factory with 250+ components and 16 specialized modules"
   author: "Factory Simulation Team"
+  recipe_catalog: default_recipes.yaml
+  inputs_closed: true
 
 resources:
   # Raw materials (directly mined)

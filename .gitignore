@@ -25,9 +25,10 @@ checkpoint_*.json
 simulation_state.json
 final_factory_state.json
 
-# Test files
+# Local scratch tests outside the suite
 test_*.py
 *_test.py
+!tests/**/test_*.py
 
 # Local configuration overrides
 configs/local_*.json

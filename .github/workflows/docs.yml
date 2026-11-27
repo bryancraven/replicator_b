@@ -29,8 +29,7 @@ jobs:
 
       - name: Build documentation
         run: |
-          # Future: sphinx-build -b html docs docs/_build
-          echo "Documentation build placeholder"
+          sphinx-build -b html docs docs/_build
 
       - name: Check for broken links
         run: |

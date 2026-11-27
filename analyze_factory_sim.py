@@ -12,6 +12,12 @@ from matplotlib.patches import Rectangle
 from collections import defaultdict
 import numpy as np
 
+def recipe_level_count():
+    """How many recipe outputs the visualizer can place."""
+    from visualize_factory_system import resource_levels
+    return len(resource_levels)
+
+
 def load_simulation_data(log_file="factory_simulation_log.json"):
     """Load and validate simulation data"""
     try:

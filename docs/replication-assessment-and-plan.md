@@ -4,7 +4,7 @@ This note is for someone reading the repository. It separates claims in the olde
 
 A full run until replication is not part of the evidence below. `Factory.run_simulation` defaults to 10,000 simulated hours at a 0.1 hour step, with a one-hour wall-clock guard. Conclusions about behavior come from control flow and from the tests under `tests/`.
 
-The simulation modules are unchanged from the model this note describes. `factory_console.py` only reads `factory_simulation_log.json`. It does not import `Factory`.
+The packages in the improvement plan are implemented in this tree. `factory_console.py` only reads `factory_simulation_log.json`. It does not import `Factory`. The mechanism notes below describe the behavior the tests lock in. Where an older paragraph and the code disagree, the tests in each package are the check.
 
 ## Documented claims versus the code
 
@@ -12,14 +12,14 @@ The simulation modules are unchanged from the model this note describes. `factor
 | --- | --- |
 | "250+ components" and "16 specialized module types" (README, CLAUDE.md, SPEC_FORMAT.md) | `ResourceType` has 138 members. `RECIPES` has 122 entries. `MODULE_SPECS` has 14 types. `Factory.run_simulation` asks for 16 module products. Counted by importing those names from `self_replicating_factory_sim`. |
 | Autonomous replication takes 800–1200 days and 2–3× the resources of a simplified model (README, CLAUDE.md) | Documented claim. No command in this repository prints that range. The run stops when each requested module product has a completed task, when the queue is empty and only blocked tasks remain, or when time or the wall clock runs out. It does not compare itself to another model. |
-| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `21 failed, 106 passed`. Coverage was not measured here. |
+| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `147 passed`. Coverage was not measured here. |
 | The main simulation has no external dependencies (README, requirements.txt, CLAUDE.md) | `Factory.__init__` imports `config_validation.validate_config`, which imports pydantic. A process without pydantic cannot construct `Factory`. PyYAML is required for `.spec` and `.yaml` files. The step loop itself uses the standard library. |
 | Logging replaced every `print` (IMPROVEMENTS.md) | `Factory.run_simulation` still prints the banner, progress, and the final report. |
 | Dynamic subsystems are completed and every subsystem is configurable from a spec (README future list, CLAUDE.md) | Partial. With `--spec` and without `--modular`, `main` passes a `subsystem_data` key into `Factory`. `Factory.__init__` calls `SubsystemFactory.create_waste_stream`, `create_software_system`, and `create_storage_system`, which return `DynamicWasteStream`, `DynamicSoftwareProductionSystem`, and `DynamicStorageSystem`. Transport and thermal stay the built-in classes. |
 | The modular factory runs the same production model (README, CLAUDE.md) | `ModularFactory.run_simulation` advances subsystem `update` methods. `ModularFactory._check_completion` returns `False`, so the loop stops only at `max_hours`. It does not create recipes or tasks. |
 | "All 19" audit items are done, including splitting the large file and raising coverage to 80% (IMPROVEMENTS_COMPLETED.md, CODE_QUALITY_AUDIT.md) | The production engine is still `self_replicating_factory_sim.py` (about 2,850 lines). Coverage is not reproduced in this note. Checkpointing and entry-point plugins remain proposals or partial hooks. |
 | No cycle detection (CLAUDE.md) | `Factory.create_production_task` raises `CircularDependencyError` when a recipe walk repeats a resource. `SpecValidator._check_dependency_cycles` does the same for spec files. |
-| Learning improves 5% per 10 similar tasks (CLAUDE.md) | `learning_curve_factor` is stored in `CONFIG` and in `config_validation.py`. No production function reads it. |
+| Learning improves 5% per 10 similar tasks (CLAUDE.md) | `Factory._apply_learning` applies `learning_curve_factor ** (completed / 10)`. `tests/unit/test_production_semantics.py` checks a later batch is shorter. |
 
 ## What a run is
 
@@ -32,7 +32,7 @@ A spec without `--modular` still drives `Factory`. `SpecLoader` builds a resourc
 
 "Replication" in `Factory.run_simulation` means one completed task for every module in its hard-coded list of 16, or the spec's `target_modules`. The run starts with one instance of 14 module types already installed (`Factory.initialize_modules`). Power and control are not in that initial set. Finishing a `*_module` task stores the product and adds another `ModuleState`. It does not copy the solar array, the AGV fleet, or the battery. Ores have empty input lists, so mining creates them from nothing.
 
-Five resources are consumed by recipes and have no recipe of their own: `BATTERY_CELL`, `CONVEYOR_SYSTEM`, `MEMORY_CHIP`, `MICROPROCESSOR`, `POWER_REGULATOR`. `tests/unit/test_recipe_coverage.py` checks that gap against `RECIPES`. Five module products requested by `run_simulation` also have no recipe: `REFINING_MODULE`, `ELECTRONICS_MODULE`, `MECHANICAL_MODULE`, `LASER_MODULE`, `ASSEMBLY_MODULE`. Six further names are unused: `DAMPER`, `FURNACE_ELEMENT`, `HYDROCHLORIC_ACID`, `PRINTER_HEAD_3D`, `SILICONE`, `SODIUM_HYDROXIDE`.
+`tests/unit/test_recipe_coverage.py` checks that every recipe input is also a recipe output. The built-in list includes recipes for `BATTERY_CELL`, `CONVEYOR_SYSTEM`, `MEMORY_CHIP`, `MICROPROCESSOR`, `POWER_REGULATOR`, and for the refining, electronics, mechanical, laser, and assembly modules. Six names are still unused: `DAMPER`, `FURNACE_ELEMENT`, `HYDROCHLORIC_ACID`, `PRINTER_HEAD_3D`, `SILICONE`, `SODIUM_HYDROXIDE`.
 
 ## Mechanism study
 
@@ -160,7 +160,7 @@ Wrappers in `modular_factory_adapter.py` call methods the legacy classes do not 
 
 **Partial, and real.** `config_validation.py` is a pydantic model used by every `Factory` construction. `performance_utils.py` has a profiler and a cache used by its own tests. `Factory.simulate_step` does not call that profiler.
 
-The local pytest command above reported 106 passed and 21 failed. Older pass-rate and coverage sentences are documented claims, not this run. `.github/workflows/test.yml` exists. `.github/workflows/docs.yml` installs Sphinx and then echoes a placeholder. There is no `docs/conf.py`.
+The local pytest command above reported 147 passed. Older pass-rate and coverage sentences are documented claims, not this run. `.github/workflows/test.yml` exists. `.github/workflows/docs.yml` installs Sphinx and then echoes a placeholder. There is no `docs/conf.py`.
 
 ### IMPROVEMENTS notes, migration guide, and the audit
 
@@ -212,7 +212,7 @@ Work is ordered. A package names the gap it closes, the files it may edit, and a
 
 - Gap: `Factory.run_simulation` prints a fixed banner, and `analyze_factory_sim.py` needs matplotlib. There was no clickable readout of `factory_simulation_log.json`.
 - Files: `factory_console.py`, `tests/unit/test_factory_console.py`.
-- Done when: `python3 -m pytest tests/unit/test_factory_console.py tests/unit/test_recipe_coverage.py -q --override-ini="addopts="` passes. The recipe test is the guard that the five missing inputs are still missing. Do not "fix" them inside the viewer. The console does not import `Factory`.
+- Done when: `python3 -m pytest tests/unit/test_factory_console.py tests/unit/test_recipe_coverage.py -q --override-ini="addopts="` passes. The console does not import `Factory`.
 
 ### Phase 1 — one operable copy
 
@@ -316,7 +316,7 @@ Async subsystem updates stay out of these packages until 2A has one runner. Addi
 
 ## Suggested order for a group
 
-1. Keep `test_recipe_coverage` passing. It passes while `MICROPROCESSOR`, `MEMORY_CHIP`, `POWER_REGULATOR`, `BATTERY_CELL`, and `CONVEYOR_SYSTEM` still have no recipe. Package 1A updates that test when those recipes exist.
+1. Keep `test_recipe_coverage` and `test_production_semantics` passing. They check the closed recipe list and the production rules.
 2. Start 1A, 1B, and 1C together.
 3. After 1A merges, start 2A and 2B together.
 4. Start 3B, 3C, and 3D together. Start 3A only when 1A's owner is free.

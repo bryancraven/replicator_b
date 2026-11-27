@@ -300,7 +300,14 @@ _PAGE = """<!DOCTYPE html>
   <h2>Blocks</h2>
   <div id="notes"></div>
 </aside>
-<footer>Click a circuit, a row, or a chart point. Arrow keys move the selection. This page only reads the log.</footer>
+<footer>Click a circuit, a row, or a chart point. Arrow keys move the selection. <button id="reload" type="button">Reload log</button></footer>
+<script>
+document.getElementById("reload").addEventListener("click", () => {
+  fetch("/readout").then((response) => response.json()).then((data) => {
+    document.getElementById("detail").textContent = data.hours + " h, completed " + data.completed;
+  });
+});
+</script>
 <script>
 const readout = /*__READOUT__*/;
 const detail = document.getElementById("detail");
@@ -450,14 +457,22 @@ document.addEventListener("keydown", (event) => {
 """
 
 
-def make_server(readout: Dict[str, Any], host: str, port: int) -> ThreadingHTTPServer:
+def make_server(readout: Dict[str, Any], host: str, port: int, log_path: Optional[str] = None) -> ThreadingHTTPServer:
     page = render_page(readout).encode("utf-8")
-    body = json.dumps(readout).encode("utf-8")
+
+    def readout_bytes() -> bytes:
+        data = readout
+        if log_path:
+            try:
+                data = build_readout(load_log(log_path))
+            except (OSError, ValueError, json.JSONDecodeError):
+                data = readout
+        return json.dumps(data).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - stdlib handler name
             if self.path.startswith("/readout"):
-                payload, kind = body, "application/json"
+                payload, kind = readout_bytes(), "application/json"
             else:
                 payload, kind = page, "text/html; charset=utf-8"
             self.send_response(200)
@@ -472,8 +487,8 @@ def make_server(readout: Dict[str, Any], host: str, port: int) -> ThreadingHTTPS
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(readout: Dict[str, Any], host: str, port: int) -> None:
-    server = make_server(readout, host, port)
+def serve(readout: Dict[str, Any], host: str, port: int, log_path: Optional[str] = None) -> None:
+    server = make_server(readout, host, port, log_path)
     bound_host, bound_port = server.server_address[:2]
     print(f"Yard log at http://{bound_host}:{bound_port}")
     try:
@@ -502,7 +517,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     readout = build_readout(data)
     if args.serve:
-        serve(readout, args.host, args.port)
+        serve(readout, args.host, args.port, args.log)
         return 0
     sys.stdout.write(render_text(readout))
     return 0
