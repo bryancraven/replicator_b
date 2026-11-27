@@ -51,6 +51,8 @@ on run argv
   tell application "Terminal"
     activate
     do script cmd
+    delay 0.4
+    set bounds of front window to {40, 30, 1680, 1040}
   end tell
 end run
 APPLESCRIPT

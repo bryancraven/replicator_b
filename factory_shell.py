@@ -171,6 +171,134 @@ def explain(stage: Dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def frame_hours(readout: Dict[str, Any]) -> List[float]:
+    """Hours you can step to: samples, finished work, and blocks."""
+    hours = [float(row["hour"]) for row in readout.get("series") or []]
+    for task in readout.get("tasks") or []:
+        if task.get("finished") is not None:
+            hours.append(float(task["finished"]))
+    for note in readout.get("notes") or []:
+        if note.get("hour") is not None:
+            hours.append(float(note["hour"]))
+    if not hours:
+        return [0.0]
+    return sorted(set(hours))
+
+
+def readout_at(readout: Dict[str, Any], hour: float, *, final: bool = False) -> Dict[str, Any]:
+    """The log as it stood at one hour. Machine counts appear on the last frame."""
+    sliced = dict(readout)
+    sliced["tasks"] = [
+        task for task in readout.get("tasks") or []
+        if task.get("finished") is not None and float(task["finished"]) <= hour + 1e-9
+    ]
+    sliced["notes"] = [
+        note for note in readout.get("notes") or []
+        if note.get("hour") is not None and float(note["hour"]) <= hour + 1e-9
+    ]
+    sliced["series"] = [
+        row for row in readout.get("series") or []
+        if float(row["hour"]) <= hour + 1e-9
+    ]
+    sliced["completed"] = len(sliced["tasks"])
+    if sliced["series"]:
+        last = sliced["series"][-1]
+        if last.get("blocked") is not None:
+            sliced["blocked"] = int(last["blocked"])
+    if not final:
+        sliced["modules"] = []
+    sliced["empty"] = False
+    return sliced
+
+
+def process_map(board: List[Dict[str, Any]], selected: str) -> str:
+    """A one-screen map of the process and where you are standing."""
+    titles = []
+    states = []
+    marks = []
+    for stage in board:
+        title = stage["title"]
+        state = stage["state"]
+        width = max(len(title), len(state))
+        titles.append(title.center(width))
+        states.append(state.center(width))
+        marks.append(("▲" if stage["id"] == selected else " ").center(width))
+    arrow = "  →  "
+    here = "you are here" if selected else ""
+    return (
+        arrow.join(titles)
+        + "\n"
+        + arrow.join(states)
+        + "\n"
+        + arrow.join(marks)
+        + (("\n" + here) if here else "")
+    )
+
+
+def _bars(pairs: List[tuple], width: int = 24) -> str:
+    if not pairs:
+        return "  nothing recorded yet\n"
+    peak = max(value for _label, value in pairs) or 1
+    lines = []
+    for label, value in pairs:
+        filled = int(round(width * value / peak))
+        lines.append(f"  {label:<22} {'█' * filled} {value:g}")
+    return "\n".join(lines) + "\n"
+
+
+def stock_chart(readout: Dict[str, Any]) -> str:
+    """Relative amounts of what has been finished."""
+    totals: Dict[str, float] = {}
+    for task in readout.get("tasks") or []:
+        name = str(task.get("output") or "")
+        try:
+            amount = float(task.get("actual") or 0)
+        except (TypeError, ValueError):
+            amount = 0
+        totals[name] = totals.get(name, 0) + amount
+    ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:8]
+    return "Finished stock\n" + _bars(ranked)
+
+
+def wait_chart(readout: Dict[str, Any]) -> str:
+    """How often each stage shows up in a block, and the blocked-task trace."""
+    counts = {key: 0 for key in STAGE_ORDER if key != "power"}
+    for note in readout.get("notes") or []:
+        message = str(note.get("message") or "").lower()
+        for stage, keys in NOTE_KEYS.items():
+            if stage == "power":
+                continue
+            if any(key in message for key in keys):
+                counts[stage] += 1
+    lines = ["Waits\n" + _bars([(STAGE_TITLE[key], count) for key, count in counts.items()])]
+    blocked = [
+        float(row["blocked"])
+        for row in readout.get("series") or []
+        if row.get("blocked") is not None
+    ]
+    if blocked:
+        glyphs = "▁▂▃▄▅▆▇█"
+        lo, hi = min(blocked), max(blocked)
+        span = hi - lo or 1
+        spark = "".join(glyphs[min(7, int((value - lo) / span * 7))] for value in blocked)
+        lines.append(f"Blocked tasks over the run  {spark}  {lo:g}–{hi:g}")
+    return "\n".join(lines) + "\n"
+
+
+def dependency_chart(board: List[Dict[str, Any]]) -> str:
+    """How much each stage has handed to the next."""
+    counts = []
+    for stage in board:
+        if stage["id"] == "power":
+            continue
+        counts.append((stage["title"], len(stage["finished"])))
+    return (
+        "What has to exist before the next stage\n"
+        "ore → refined stock → parts → a module of the copy\n"
+        + _bars(counts)
+    )
+
+
 def load_board(path: Path) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     try:
         data = load_log(str(path))
@@ -188,7 +316,7 @@ from textual.widgets import Footer, Header, Static
 
 class StageCard(Static):
     def __init__(self, stage: Dict[str, Any]) -> None:
-        super().__init__(id=f"stage-{stage['id']}")
+        super().__init__()
         self.stage = stage
         self.add_class(stage["state"])
 
@@ -200,33 +328,39 @@ class StageCard(Static):
         self.app.select_stage(self.stage["id"])  # type: ignore[attr-defined]
 
 class ReplicatorShell(App[None]):
+    """Level-1 process overview: the flow, the buffers, and one trend."""
+
     CSS = """
-    Screen { background: #1c1612; color: #e6dcc8; }
-    #flow { height: 9; padding: 1 1 0 1; }
+    Screen { background: #2b2b2b; color: #d0d0d0; }
+    #map { height: 6; margin: 1 2 0 2; }
+    #flow { height: 8; padding: 0 1; }
+    #chart { height: 16; margin: 0 2; padding: 1 2; background: #333333; }
     StageCard {
         width: 1fr;
-        height: 7;
+        height: 6;
         margin: 0 1;
         padding: 1 1;
-        background: #2a241e;
-        border: solid #c9bba4;
+        background: #3a3a3a;
+        color: #d0d0d0;
+        border: solid #6a6a6a;
         content-align: center middle;
     }
-    StageCard.charged, StageCard.done { background: #23423d; }
-    StageCard.working { background: #b8613a; color: #1c1612; }
-    StageCard.blocked, StageCard.empty { background: #7d2e2a; }
-    StageCard.low { background: #8a5a32; }
-    StageCard.selected { border: solid #e6dcc8; }
+    StageCard.blocked, StageCard.empty { background: #7d2e2a; color: #f4ecdc; }
+    StageCard.working, StageCard.low { background: #8a5a32; color: #f4ecdc; }
+    StageCard.selected { border: solid #f4ecdc; }
     #detail {
         height: 1fr;
         margin: 1 2;
         padding: 1 2;
-        background: #2a241e;
+        background: #333333;
     }
     """
     BINDINGS = [
         Binding("left", "move(-1)", "Previous"),
         Binding("right", "move(1)", "Next"),
+        Binding("left_square_bracket", "step(-1)", "Back"),
+        Binding("right_square_bracket", "step(1)", "Forward"),
+        Binding("space", "play", "Play"),
         Binding("r", "reload", "Reload"),
         Binding("q", "quit", "Quit"),
     ]
@@ -237,24 +371,36 @@ class ReplicatorShell(App[None]):
         self.readout: Dict[str, Any] = {}
         self.board: List[Dict[str, Any]] = []
         self.selected = 0
+        self.cursor: Optional[int] = None
+        self._playing = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
+        yield Static(id="map")
         yield Horizontal(id="flow")
+        yield Static(id="chart")
         yield Static(id="detail")
         yield Footer()
 
     def on_mount(self) -> None:
         self.title = "Replicator"
-        self.sub_title = "factory shell"
+        self.sub_title = "process overview"
         self._load()
 
+    def _at_cursor(self) -> tuple[Dict[str, Any], str]:
+        hours = frame_hours(self.readout)
+        index = len(hours) - 1 if self.cursor is None else max(0, min(self.cursor, len(hours) - 1))
+        hour = hours[index]
+        final = index == len(hours) - 1
+        view = readout_at(self.readout, hour, final=final)
+        label = f"{hour:g} h"
+        if self.readout.get("hours"):
+            label += f" of {float(self.readout['hours']):g} h"
+        return view, label
+
     def _load(self) -> None:
-        self.readout, self.board = load_board(self.log_path)
-        flow = self.query_one("#flow", Horizontal)
-        flow.remove_children()
-        for stage in self.board:
-            flow.mount(StageCard(stage))
+        self.readout, _full = load_board(self.log_path)
+        self.cursor = None
         hours = self.readout.get("hours") or 0
         self.sub_title = "no log yet" if self.readout.get("empty") else f"{hours:.1f} h"
         self._show()
@@ -267,16 +413,37 @@ class ReplicatorShell(App[None]):
         self._show()
 
     def _show(self) -> None:
-        if not self.board:
-            return
+        view, label = self._at_cursor()
+        self.board = stage_board(view)
+        if self.selected >= len(self.board):
+            self.selected = 0
         stage = self.board[self.selected]
-        for card in self.query(StageCard):
-            card.set_class(card.stage["id"] == stage["id"], "selected")
+        flow = self.query_one("#flow", Horizontal)
+        cards = list(self.query(StageCard))
+        if len(cards) != len(self.board):
+            for item in self.board:
+                flow.mount(StageCard(item))
+            cards = list(self.query(StageCard))
+        for card, item in zip(cards, self.board):
+            card.stage = item
+            card.set_classes(item["state"])
+            card.set_class(item["id"] == stage["id"], "selected")
+            card.update(f"{item['state']}\n{item['summary']}")
+        self.query_one("#map", Static).update(process_map(self.board, stage["id"]))
+        charts = (
+            f"Time {label}.  [ back   ] forward   space plays a finished run.\n\n"
+            + stock_chart(view)
+            + "\n"
+            + wait_chart(view)
+            + "\n"
+            + dependency_chart(self.board)
+        )
+        self.query_one("#chart", Static).update(charts)
         intro = ""
         if self.readout.get("empty"):
             intro = (
                 "No log is loaded. Run the simulation, then press r.\n"
-                "The shell reads the log. It does not start a run.\n\n"
+                "This overview reads the log. It does not start a run.\n\n"
             )
         self.query_one("#detail", Static).update(intro + explain(stage))
 
@@ -286,7 +453,37 @@ class ReplicatorShell(App[None]):
         self.selected = (self.selected + step) % len(self.board)
         self._show()
 
+    def action_step(self, step: int) -> None:
+        hours = frame_hours(self.readout)
+        if self.cursor is None:
+            self.cursor = len(hours) - 1
+        self.cursor = max(0, min(len(hours) - 1, self.cursor + step))
+        self._show()
+
+    def action_play(self) -> None:
+        if self._playing is not None:
+            self._playing.stop()
+            self._playing = None
+            return
+        self.cursor = 0 if self.cursor is None else self.cursor
+        self._playing = self.set_interval(0.4, self._play_tick)
+
+    def _play_tick(self) -> None:
+        hours = frame_hours(self.readout)
+        if self.cursor is None or self.cursor >= len(hours) - 1:
+            if self._playing is not None:
+                self._playing.stop()
+                self._playing = None
+            self.cursor = None
+            self._show()
+            return
+        self.cursor += 1
+        self._show()
+
     def action_reload(self) -> None:
+        if self._playing is not None:
+            self._playing.stop()
+            self._playing = None
         self._load()
 
 

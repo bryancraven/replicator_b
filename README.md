@@ -81,7 +81,7 @@ The behavior the tests lock in is written up in `docs/replication-assessment-and
 
 The app is a local full-screen shell, the same kind of program as a terminal assistant. It reads the log. It does not open a browser page.
 
-The top of the shell is the process, left to right: **Power**, **Dig**, **Refine**, **Make parts**, **Build copy**. Each stage shows a state: charged, done, blocked, working, ready, or waiting. Left and right move along the flow. The lower pane says what finished there and why a stage stopped. `r` reloads the log. `q` quits.
+The top of the shell is a map of the process, with a mark on the stage you are looking at: **Power**, **Dig**, **Refine**, **Make parts**, **Build copy**. Each stage shows a state: charged, done, blocked, working, ready, or waiting. Left and right move along the flow. `[` and `]` step through a finished run. Space plays the rest. Under the map are charts for finished stock, waits, and how much each stage has handed to the next. The lower pane says what finished there and why a stage stopped. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
 
 ```bash
 python3 factory_shell.py

@@ -3,7 +3,15 @@
 import asyncio
 
 from factory_console import build_readout
-from factory_shell import explain, stage_board
+from factory_shell import (
+    dependency_chart,
+    explain,
+    frame_hours,
+    process_map,
+    readout_at,
+    stage_board,
+    stock_chart,
+)
 
 
 def _log():
@@ -55,6 +63,14 @@ def test_stages_follow_the_process():
     text = explain(board["make"])
     assert "blocked" in text
     assert "cnc" in text
+    hours = frame_hours(build_readout(_log()))
+    assert 1.0 in hours and 2.5 in hours
+    early = stage_board(readout_at(build_readout(_log()), 1.0, final=False))
+    early_board = {stage["id"]: stage for stage in early}
+    assert early_board["dig"]["state"] != "done"
+    assert "you are here" in process_map(board.values() if False else list(board.values()), "make")
+    assert "silicon_ore" in stock_chart(build_readout(_log()))
+    assert "Make parts" in dependency_chart(list(board.values()))
 
 
 def test_shell_shows_the_flow(tmp_path):
