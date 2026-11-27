@@ -16,7 +16,16 @@ On the built-in engine, with capacity limits on, a task's energy bill is the lar
 
 The warehouse accepts a material whose storage temperature is within 20 °C of 25 °C. That lets organic solvent sit beside ore. `run_simulation` checks replication and permanent stalls after every step. A task waiting on energy, a module, heat, or a haul is not a permanent stall. `save_checkpoint` stores the waste inventory. The modular report's `event_history` is a list of plain dicts.
 
-A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `182 passed`. Coverage was not measured.
+A later realism pass, locked in by `tests/unit/test_realism.py`, adds six groups of behavior:
+
+- Materials: steel and plastic use physical densities, a tracked ore deposit can run out, and a lower ore grade cuts the mined batch.
+- Energy: the battery's 0.5C limit is per hour of the call, and a hotter ambient trims the flat solar day.
+- Logistics: power and control sit on the layout, a heavier AGV load costs more battery, and a crowded floor slows the trip.
+- Equipment: failure odds follow an exponential hazard capped at 1, a hot module yields less, and maintenance without a steel spare restores less efficiency.
+- Environment: a waste pile trims yield, a hotter day asks for more cooling, and a hotter module turns more of its power into heat.
+- A copy: a power module adds battery capacity, a transport module adds an AGV, and `replication_manifest` reports modules, solar, battery, and fleet.
+
+A local run of `python3 -m pytest tests -q --tb=no -p no:cacheprovider --override-ini="addopts="` reported `198 passed`. Coverage was not measured.
 
 The yard console is the clickable readout. `python3 factory_console.py` prints the log. `python3 factory_console.py --serve` serves the page on `127.0.0.1:8765`. Circuits, finished outputs, chart points, and notes are buttons. The page reloads the log from `/readout`. It does not step the simulation.
 
@@ -26,7 +35,7 @@ The yard console is the clickable readout. `python3 factory_console.py` prints t
 | --- | --- |
 | "250+ components" and "16 specialized module types" (README, CLAUDE.md, SPEC_FORMAT.md) | `ResourceType` has 138 members. `RECIPES` has 138 entries. `MODULE_SPECS` has 14 types. `Factory.replication_targets` asks for 16 module products unless a spec supplies `target_modules`. |
 | Autonomous replication takes 800–1200 days and 2–3× the resources of a simplified model (README, CLAUDE.md) | Documented claim. No command in this repository prints that range. The run stops when each requested module product has a completed task, when the queue is empty and only blocked tasks remain, or when time or the wall clock runs out. It does not compare itself to another model. |
-| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A later local run reported `182 passed`. Coverage was not measured here. |
+| "79 tests, 71% pass rate, 20% coverage" (README, CLAUDE.md, IMPROVEMENTS_SUMMARY.md) and "114 tests, 93% pass rate, 35% coverage" (IMPROVEMENTS_COMPLETED.md) | Documented claims. They disagree with each other. A later local run reported `198 passed`. Coverage was not measured here. |
 | The main simulation has no external dependencies (README, requirements.txt, CLAUDE.md) | `Factory.__init__` imports `config_validation.validate_config`, which imports pydantic. A process without pydantic cannot construct `Factory`. PyYAML is required for `.spec` and `.yaml` files. The step loop itself uses the standard library. |
 | Logging replaced every `print` (IMPROVEMENTS.md) | `Factory.run_simulation` still prints the banner, progress, and the final report. |
 | Dynamic subsystems are completed and every subsystem is configurable from a spec (README future list, CLAUDE.md) | Partial. With `--spec` and without `--modular`, `main` passes a `subsystem_data` key into `Factory`. `Factory.__init__` calls `SubsystemFactory.create_waste_stream`, `create_software_system`, and `create_storage_system`, which return `DynamicWasteStream`, `DynamicSoftwareProductionSystem`, and `DynamicStorageSystem`. Transport and thermal stay the built-in classes. |

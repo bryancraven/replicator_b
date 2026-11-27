@@ -1151,7 +1151,7 @@ class TransportSystem:
         locations = {}
         modules = ["mining", "refining", "chemical", "electronics", "mechanical",
                   "cnc", "laser", "cleanroom", "assembly", "software",
-                  "transport", "recycling", "testing", "thermal"]
+                  "transport", "recycling", "testing", "thermal", "power", "control"]
 
         # Arrange in a grid
         grid_size = math.ceil(math.sqrt(len(modules)))
@@ -1232,7 +1232,8 @@ class TransportSystem:
                 and job.distance <= conveyor_length
                 and self.conveyor_utilization < 0.8
             ):
-                travel_time = job.distance / self.conveyor_speed / 3600  # hours
+                congestion = 1.0 + 0.05 * len(self.active_transports)
+                travel_time = job.distance / self.conveyor_speed / 3600 * congestion  # hours
                 job.via_conveyor = True
                 job.start_time = current_time
                 job.completion_time = current_time + travel_time
@@ -1247,9 +1248,12 @@ class TransportSystem:
                 if agv_id:
                     agv = self.agv_fleet[agv_id]
                     
-                    # Calculate transport time
+                    # Calculate transport time. A crowded floor slows the trip,
+                    # and a heavier load draws more of the vehicle battery.
+                    load_factor = 1.0 + (job.quantity / agv["max_load"] if agv["max_load"] else 0.0)
+                    congestion = 1.0 + 0.05 * len(self.active_transports)
                     load_time = job.quantity / 1000 * 0.1  # hours
-                    travel_time = job.distance / agv["speed_mps"] / 3600
+                    travel_time = job.distance / agv["speed_mps"] / 3600 * congestion
                     unload_time = load_time
 
                     total_time = load_time + travel_time + unload_time
@@ -1257,7 +1261,10 @@ class TransportSystem:
                     # Update AGV status
                     agv["status"] = "transporting"
                     agv["current_load"] = job.quantity
-                    agv["battery_level"] = max(0.0, agv["battery_level"] - job.distance * 0.001)
+                    agv["battery_level"] = max(
+                        0.0,
+                        agv["battery_level"] - job.distance * 0.001 * load_factor,
+                    )
 
                     job.assigned_vehicle = agv_id
                     job.start_time = current_time
@@ -1440,8 +1447,10 @@ class ThermalManagementSystem:
         for module_id, state in module_states.items():
             if state.spec:
                 power = state.get_power_consumption()
-                # Assume 80% of power becomes heat
-                total_heat += power * 0.8
+                # A hotter module turns more of its draw into heat.
+                extra = max(0.0, getattr(state, "temperature", 22.0) - 22.0)
+                heat_fraction = min(0.95, 0.8 + 0.002 * extra)
+                total_heat += power * heat_fraction
 
         return total_heat
 
@@ -1449,7 +1458,8 @@ class ThermalManagementSystem:
         """Calculate cooling power requirement"""
         # Account for building heat gain
         building_area = self.config["factory_area_m2"]
-        solar_heat_gain = building_area * 0.1  # kW (simplified)
+        ambient_factor = 1.0 + 0.02 * max(0.0, self.ambient_temp - 25.0)
+        solar_heat_gain = building_area * 0.1 * ambient_factor  # kW
 
         total_heat = heat_generation + solar_heat_gain
 
@@ -1577,10 +1587,10 @@ class ModuleState:
         self.operating_hours += hours_operated
         self.time_since_maintenance += hours_operated
 
-        # Random failure check
+        # Random failure check. The hazard is exponential, so a long
+        # shift cannot ask for a probability above 1.
         if not self.is_failed and self.spec:
-            failure_probability = hours_operated / self.spec.mtbf_hours
-            if random.random() < failure_probability:
+            if random.random() < self.failure_probability(hours_operated):
                 self.is_failed = True
                 return "FAILED"
 
@@ -1600,6 +1610,12 @@ class ModuleState:
                     return "MAINTENANCE_REQUIRED"
 
         return "OPERATIONAL"
+
+    def failure_probability(self, hours_operated: float) -> float:
+        """Chance this shift fails the module. Capped at 1."""
+        if not self.spec or self.spec.mtbf_hours <= 0 or hours_operated <= 0:
+            return 0.0
+        return 1.0 - math.exp(-hours_operated / self.spec.mtbf_hours)
 
     def get_effective_throughput(self) -> float:
         """Get current throughput considering all factors"""
@@ -1651,6 +1667,11 @@ class StorageSystem:
         # Format: (density tons/m³, storage_temp_C, sensitivity_to_contamination 0-1)
         ResourceType.SILICON_ORE: (2.3, 25, 0.1),
         ResourceType.IRON_ORE: (4.0, 25, 0.1),
+        ResourceType.COPPER_ORE: (4.5, 25, 0.1),
+        ResourceType.STEEL: (7.8, 25, 0.1),
+        ResourceType.ALUMINUM_SHEET: (2.7, 25, 0.1),
+        ResourceType.COPPER_WIRE: (8.9, 25, 0.2),
+        ResourceType.PLASTIC: (1.2, 25, 0.3),
         ResourceType.SILICON_WAFER: (2.3, 22, 1.0),
         ResourceType.INTEGRATED_CIRCUIT: (0.2, 22, 1.0),
         ResourceType.CHEMICAL_PUMP: (5.0, 25, 0.3),
@@ -1776,6 +1797,9 @@ class Factory:
         self.resource_enum = resource_enum
         self.completed_by_output = defaultdict(int)
         self.recipes = None
+        # Missing ore means the deposit is not tracked. A set reserve can run out.
+        self.ore_reserves: Dict[ResourceType, float] = {}
+        self.ore_grade: Dict[ResourceType, float] = {}
 
         # Logging
         self.log_entries = []
@@ -1981,6 +2005,34 @@ class Factory:
             return False
         return all(self.completed_by_output.get(module, 0) > 0 for module in targets)
 
+    def replication_manifest(self) -> Dict:
+        """What a copy looks like after the module products have been stored."""
+        modules = {}
+        for state in self.module_states.values():
+            if state.is_failed:
+                continue
+            modules[state.module_type] = modules.get(state.module_type, 0) + 1
+        return {
+            "complete": self.replication_complete(),
+            "modules": modules,
+            "solar_capacity_kw": self.energy_system.solar_capacity_kw,
+            "battery_capacity_kwh": self.energy_system.battery_capacity_kwh,
+            "battery_charge_kwh": self.energy_system.battery_charge_kwh,
+            "agv_count": len(self.transport_system.agv_fleet),
+        }
+
+    def _ore_grade_factor(self, task: Task) -> float:
+        if task.recipe.inputs:
+            return 1.0
+        return max(0.0, float(self.ore_grade.get(task.output, 1.0)))
+
+    def _waste_yield_factor(self) -> float:
+        """A large waste pile trims yield. An empty pile does not."""
+        if not self.config.get("enable_contamination", True):
+            return 1.0
+        tons = self.waste_stream.get_total_waste()
+        return max(0.5, 1.0 - 0.001 * tons)
+
     def _permanently_stuck(self) -> bool:
         """True when nothing is running and every block can only clear by new work."""
         if self.active_tasks or self.task_queue or not self.blocked_tasks:
@@ -2170,7 +2222,7 @@ class Factory:
             )
             result["total_time"] = result["process_time"]
             result["energy_required"] = task.recipe.energy_kwh * task.quantity / task.recipe.output_quantity
-            result["expected_yield"] = task.quantity
+            result["expected_yield"] = task.quantity * self._ore_grade_factor(task)
             self._add_recipe_waste(task, result)
             return result
 
@@ -2216,7 +2268,7 @@ class Factory:
                 return None  # No cleanroom available
 
         if not self.config.get("enable_quality_control", True):
-            result["expected_yield"] = batch_size
+            result["expected_yield"] = batch_size * self._ore_grade_factor(task)
             setup_energy = module_state.spec.power_consumption_idle * result["setup_time"]
             process_energy = module_state.spec.power_consumption_active * result["process_time"]
             if task.recipe.required_module == "mining":
@@ -2247,6 +2299,10 @@ class Factory:
 
         quality_rate *= random.gauss(1.0, 0.02)
         quality_rate = max(0.5, min(1.0, quality_rate))
+        if abs(module_state.temperature - 22.0) > 5.0:
+            quality_rate *= max(0.5, 1.0 - 0.01 * abs(module_state.temperature - 22.0))
+        quality_rate *= self._waste_yield_factor()
+        quality_rate *= self._ore_grade_factor(task)
 
         result["expected_yield"] = batch_size * quality_rate
         self._add_recipe_waste(task, result)
@@ -2357,6 +2413,14 @@ class Factory:
             self.log(f"Task {task.task_id} blocked - insufficient energy")
             return False
 
+        if not task.recipe.inputs:
+            reserve = self.ore_reserves.get(task.output)
+            if reserve is not None and reserve + 1e-9 < task.quantity:
+                task.status = "blocked_resources"
+                self.blocked_tasks[task.task_id] = task
+                self.log(f"Task {task.task_id} blocked - ore deposit exhausted")
+                return False
+
         if (
             self.config.get("enable_transport_time", True)
             and task.recipe.inputs
@@ -2415,6 +2479,10 @@ class Factory:
         for input_resource, input_qty in task.recipe.inputs.items():
             required = input_qty * task.quantity / task.recipe.output_quantity
             self.storage.current_inventory[input_resource] -= required
+        if not task.recipe.inputs and task.output in self.ore_reserves:
+            self.ore_reserves[task.output] = max(
+                0.0, self.ore_reserves[task.output] - task.quantity
+            )
 
         # Pay what the battery can discharge now. The rest is billed while the
         # task runs. energy_prepaid is the credit those later bills draw down.
@@ -2423,8 +2491,12 @@ class Factory:
             self.energy_system.max_discharge_now(),
         )
         if paid_now:
-            self.energy_system.update_battery(-paid_now, production_params["total_time"])
-        task.energy_prepaid = paid_now
+            withdrawn = self.energy_system.update_battery(
+                -paid_now, production_params["total_time"]
+            )
+            task.energy_prepaid = max(0.0, -withdrawn)
+        else:
+            task.energy_prepaid = 0.0
 
         self.active_tasks[task.task_id] = task
         self.log(f"Started task {task.task_id} on {module_id} (ETA: {task.completion_time:.1f}h)")
@@ -2517,7 +2589,12 @@ class Factory:
         if task.output == ResourceType.SOLAR_PANEL:
             self.energy_system.solar_capacity_kw += float(task.actual_output) * 0.2
         elif task.output == ResourceType.POWER_MODULE:
-            self.energy_system.solar_capacity_kw += 50.0 * float(task.actual_output)
+            added = float(task.actual_output)
+            self.energy_system.solar_capacity_kw += 50.0 * added
+            self.energy_system.battery_capacity_kwh += 100.0 * added
+            self.energy_system.battery_charge_kwh += 50.0 * added
+        elif task.output == ResourceType.TRANSPORT_MODULE:
+            self._add_agv()
 
         if self.config.get("enable_software_production", True) and task.output in (
             ResourceType.PLC_PROGRAM, ResourceType.ROBOT_FIRMWARE,
@@ -2624,6 +2701,24 @@ class Factory:
         for name, quantity in payload.get("waste", {}).items():
             self.waste_stream.waste_inventory[ResourceType(name)] = float(quantity)
 
+    def _add_agv(self) -> None:
+        """A new transport module brings one more vehicle, up to 30."""
+        fleet = self.transport_system.agv_fleet
+        if len(fleet) >= 30:
+            return
+        number = len(fleet)
+        while f"agv_{number:03d}" in fleet:
+            number += 1
+        fleet[f"agv_{number:03d}"] = {
+            "status": "idle",
+            "battery_level": 1.0,
+            "current_load": 0,
+            "max_load": 2000,
+            "speed_mps": 1.0,
+            "location": "depot",
+            "maintenance_hours": 0,
+        }
+
     def schedule_maintenance(self, module_id: str):
         """Schedule maintenance for a module"""
         if not self.config.get("enable_maintenance", True):
@@ -2643,7 +2738,14 @@ class Factory:
                 if self.time >= module_state.maintenance_end_time:
                     module_state.is_in_maintenance = False
                     module_state.time_since_maintenance = 0
-                    module_state.current_efficiency = min(1.0, module_state.current_efficiency * 1.1)
+                    # A steel spare restores more of the lost efficiency.
+                    steel = self.storage.current_inventory.get(ResourceType.STEEL, 0.0)
+                    if steel >= 1.0:
+                        self.storage.current_inventory[ResourceType.STEEL] = steel - 1.0
+                        boost = 1.1
+                    else:
+                        boost = 1.02
+                    module_state.current_efficiency = min(1.0, module_state.current_efficiency * boost)
                     self.log(f"Module {module_id} maintenance completed")
 
     def check_blocked_tasks(self):
@@ -3016,7 +3118,10 @@ class EnergySystem:
     def calculate_solar_generation(self, hour_of_day: float, day_of_year: int) -> float:
         """Calculate solar generation based on time and conditions"""
         if not self.config.get("enable_weather", True):
-            return self.solar_capacity_kw * 8 / 24
+            base = self.solar_capacity_kw * 8 / 24
+            temp = self.config.get("ambient_temperature", 25)
+            temp_factor = 1.0 - 0.004 * (temp - 25)
+            return max(0.0, base * temp_factor)
 
         # Solar angle calculation
         hour_angle = 15 * (hour_of_day - 12)
@@ -3065,7 +3170,8 @@ class EnergySystem:
         """Update battery state"""
         if energy_delta_kwh > 0:
             # Charging
-            charge_rate = min(energy_delta_kwh, self.battery_capacity_kwh * 0.5)
+            window = max(0.0, duration_hours)
+            charge_rate = min(energy_delta_kwh, self.battery_capacity_kwh * 0.5 * window)
             actual_charge = charge_rate * self.config["battery_efficiency"]
             self.battery_charge_kwh = min(
                 self.battery_capacity_kwh * 0.95,
@@ -3078,7 +3184,8 @@ class EnergySystem:
             discharge_requested = abs(energy_delta_kwh)
             health = self.get_battery_health()
             usable = max(0.0, (self.battery_charge_kwh - self.battery_capacity_kwh * 0.2) * health)
-            max_discharge = self.battery_capacity_kwh * 0.5 * health
+            window = max(0.0, duration_hours)
+            max_discharge = self.battery_capacity_kwh * 0.5 * health * window
             actual_discharge = min(discharge_requested, max_discharge, usable)
             self.battery_charge_kwh -= actual_discharge
             self.battery_cycles += actual_discharge / self.battery_capacity_kwh
