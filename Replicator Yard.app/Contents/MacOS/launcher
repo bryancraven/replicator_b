@@ -46,18 +46,17 @@ if [[ -z "${ROOT:-}" ]]; then
   exit 1
 fi
 
-if page_is_yard "http://127.0.0.1:8765/"; then
-  open "http://127.0.0.1:8765/"
-  exit 0
-fi
+for port in $(seq 8765 8779); do
+  if page_is_yard "http://127.0.0.1:${port}/"; then
+    open "http://127.0.0.1:${port}/"
+    exit 0
+  fi
+done
 
 PORT=8765
-if port_is_open 8765; then
-  PORT=8766
-  while [[ "$PORT" -lt 8780 ]] && port_is_open "$PORT"; do
-    PORT=$((PORT + 1))
-  done
-fi
+while [[ "$PORT" -lt 8780 ]] && port_is_open "$PORT"; do
+  PORT=$((PORT + 1))
+done
 URL="http://127.0.0.1:${PORT}/"
 
 PY="$ROOT/venv/bin/python"
@@ -69,24 +68,42 @@ if [[ -z "$PY" ]]; then
   exit 1
 fi
 
+start_server() {
+  : >"$LOG"
+  "$PY" -u factory_console.py --serve --host 127.0.0.1 --port "$PORT" >>"$LOG" 2>&1 &
+  PID=$!
+}
+
 mkdir -p "$(dirname "$LOG")"
 cd "$ROOT"
-"$PY" -u factory_console.py --serve --host 127.0.0.1 --port "$PORT" >>"$LOG" 2>&1 &
-PID=$!
+start_server
 trap 'kill "$PID" 2>/dev/null || true' EXIT INT TERM
 
+ready=0
 for _ in $(seq 1 50); do
-  if curl -fsS -o /dev/null --max-time 1 "$URL" 2>/dev/null; then
-    open "$URL"
-    wait "$PID"
-    exit 0
+  if page_is_yard "$URL"; then
+    ready=1
+    break
   fi
   if ! kill -0 "$PID" 2>/dev/null; then
-    alert "The page did not start. The log is Library/Logs/ReplicatorYard.log in your home folder."
-    exit 1
+    if grep -q "Address already in use" "$LOG" && [[ "$PORT" -lt 8779 ]]; then
+      PORT=$((PORT + 1))
+      URL="http://127.0.0.1:${PORT}/"
+      start_server
+      continue
+    fi
+    break
   fi
   sleep 0.2
 done
 
-alert "The page did not start. The log is Library/Logs/ReplicatorYard.log in your home folder."
-exit 1
+if [[ "$ready" -ne 1 ]]; then
+  reason="$(tail -n 4 "$LOG" | tr '\n' ' ' | cut -c 1-180)"
+  alert "The page did not start. ${reason}"
+  exit 1
+fi
+
+osascript -e "display notification \"Open at ${URL}\" with title \"Replicator Yard\"" >/dev/null 2>&1 || true
+open "$URL"
+wait "$PID"
+exit 0

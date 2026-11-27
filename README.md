@@ -112,7 +112,7 @@ To keep a shortcut in Launchpad or the Dock:
 
 That copies the app into the Applications folder in your home directory and remembers where this project lives. Open **Replicator Yard** from Launchpad or Spotlight. Drag it to the Dock if you want it there.
 
-The first time macOS may ask you to confirm an app from an unidentified developer. The page only listens on this computer. It uses port 8765, or the next free port if that one is already taken.
+The first time macOS may say it cannot verify the app. Right-click **Replicator Yard**, choose Open, then Open. The page only listens on this computer. It uses port 8765, or the next free port if that one is already taken by another program. Quit the app in the Dock to stop the page.
 
 ### Spec-Based Configuration (NEW)
 ```bash

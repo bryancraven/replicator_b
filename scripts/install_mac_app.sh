@@ -19,8 +19,12 @@ cp -R "$SOURCE_APP" "$DEST_APP"
 printf '%s\n' "$SOURCE_DIR" > "$DEST_APP/Contents/Resources/project_root"
 chmod +x "$DEST_APP/Contents/MacOS/launcher"
 
+xattr -cr "$DEST_APP" 2>/dev/null || true
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$DEST_APP" >/dev/null 2>&1 || true
+fi
+if command -v spctl >/dev/null 2>&1; then
+  spctl --add "$DEST_APP" >/dev/null 2>&1 || true
 fi
 
 echo "Installed: $DEST_APP"
