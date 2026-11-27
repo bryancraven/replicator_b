@@ -100,6 +100,20 @@ flowchart LR
   page --> notes[Finished outputs and warnings]
 ```
 
+### Mac app
+
+`Replicator Yard.app` in this folder is that page as an application. Double-click it. It starts the page and opens it in your browser. Quit the app to stop the page.
+
+To keep a shortcut in Launchpad or the Dock:
+
+```bash
+./scripts/install_mac_app.sh
+```
+
+That copies the app into the Applications folder in your home directory and remembers where this project lives. Open **Replicator Yard** from Launchpad or Spotlight. Drag it to the Dock if you want it there.
+
+The first time macOS may ask you to confirm an app from an unidentified developer. The page only listens on this computer. It uses port 8765, or the next free port if that one is already taken.
+
 ### Spec-Based Configuration (NEW)
 ```bash
 # Default simulation (ultra-realistic with 250+ components)

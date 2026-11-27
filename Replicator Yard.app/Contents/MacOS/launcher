@@ -1,0 +1,92 @@
+#!/bin/bash
+# Start the yard console and open it in the browser.
+# Quit this app to stop the page.
+
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+APP_ROOT="$(cd "$HERE/../.." && pwd)"
+ROOT_FILE="$APP_ROOT/Contents/Resources/project_root"
+LOG="${HOME}/Library/Logs/ReplicatorYard.log"
+
+alert() {
+  osascript -e "display alert \"Replicator Yard\" message \"$1\"" >/dev/null 2>&1 || true
+}
+
+find_root() {
+  if [[ -f "$ROOT_FILE" ]]; then
+    local saved
+    saved="$(tr -d '\r\n' < "$ROOT_FILE")"
+    if [[ -n "$saved" && -f "$saved/factory_console.py" ]]; then
+      printf '%s' "$saved"
+      return
+    fi
+  fi
+  local parent
+  parent="$(cd "$APP_ROOT/.." && pwd)"
+  if [[ -f "$parent/factory_console.py" ]]; then
+    printf '%s' "$parent"
+    return
+  fi
+}
+
+page_is_yard() {
+  local body
+  body="$(curl -fsS --max-time 1 "$1" 2>/dev/null || true)"
+  [[ "$body" == *"Yard log"* ]]
+}
+
+port_is_open() {
+  curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:$1/" >/dev/null 2>&1
+}
+
+ROOT="$(find_root || true)"
+if [[ -z "${ROOT:-}" ]]; then
+  alert "This copy cannot find the factory project. Run scripts/install_mac_app.sh from the project folder."
+  exit 1
+fi
+
+if page_is_yard "http://127.0.0.1:8765/"; then
+  open "http://127.0.0.1:8765/"
+  exit 0
+fi
+
+PORT=8765
+if port_is_open 8765; then
+  PORT=8766
+  while [[ "$PORT" -lt 8780 ]] && port_is_open "$PORT"; do
+    PORT=$((PORT + 1))
+  done
+fi
+URL="http://127.0.0.1:${PORT}/"
+
+PY="$ROOT/venv/bin/python"
+if [[ ! -x "$PY" ]]; then
+  PY="$(command -v python3 || true)"
+fi
+if [[ -z "$PY" ]]; then
+  alert "Python 3 was not found."
+  exit 1
+fi
+
+mkdir -p "$(dirname "$LOG")"
+cd "$ROOT"
+"$PY" -u factory_console.py --serve --host 127.0.0.1 --port "$PORT" >>"$LOG" 2>&1 &
+PID=$!
+trap 'kill "$PID" 2>/dev/null || true' EXIT INT TERM
+
+for _ in $(seq 1 50); do
+  if curl -fsS -o /dev/null --max-time 1 "$URL" 2>/dev/null; then
+    open "$URL"
+    wait "$PID"
+    exit 0
+  fi
+  if ! kill -0 "$PID" 2>/dev/null; then
+    alert "The page did not start. The log is Library/Logs/ReplicatorYard.log in your home folder."
+    exit 1
+  fi
+  sleep 0.2
+done
+
+alert "The page did not start. The log is Library/Logs/ReplicatorYard.log in your home folder."
+exit 1
