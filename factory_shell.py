@@ -292,18 +292,28 @@ def storyboard(readout: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def flowchart(board: List[Dict[str, Any]], selected: str) -> str:
-    """Vertical flowchart, the same shape as a mermaid graph."""
-    lines = ["flowchart TD"]
-    for index, stage in enumerate(board):
-        here = "   ◀ now" if stage["id"] == selected else ""
-        lines.append("┌──────────────────┐")
-        lines.append(f"│ {stage['title']:<16} │{here}")
-        lines.append(f"│ {stage['state']:<16} │")
-        lines.append("└──────────────────┘")
-        if index < len(board) - 1:
-            lines.append("          │")
-            lines.append("          ▼")
-    return "\n".join(lines)
+    """One horizontal flowchart. The open box is where you are."""
+    tops, titles, states, bottoms, marks = [], [], [], [], []
+    for stage in board:
+        inner = 12
+        here = stage["id"] == selected
+        edge = "═" if here else "─"
+        side = "║" if here else "│"
+        tops.append(("╔" if here else "┌") + edge * (inner + 2) + ("╗" if here else "┐"))
+        titles.append(f"{side} {stage['title'][:inner].ljust(inner)} {side}")
+        states.append(f"{side} {stage['state'][:inner].ljust(inner)} {side}")
+        bottoms.append(("╚" if here else "└") + edge * (inner + 2) + ("╝" if here else "┘"))
+        marks.append("you are here".center(inner + 4) if here else " " * (inner + 4))
+    link_top = "   "
+    link_mid = "──▶"
+    rows = [
+        link_top.join(tops),
+        link_mid.join(titles),
+        link_top.join(states),
+        link_top.join(bottoms),
+        "   ".join(marks),
+    ]
+    return "\n".join(rows)
 
 
 def _tank(amount: float, peak: float) -> str:
@@ -360,7 +370,8 @@ def _bars(pairs: List[tuple], width: int = 24) -> str:
     lines = []
     for label, value in pairs:
         filled = int(round(width * value / peak))
-        lines.append(f"  {label:<22} {'█' * filled} {value:g}")
+        shown = f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+        lines.append(f"  {label:<22} {'█' * max(filled, 1 if value else 0)} {shown}")
     return "\n".join(lines) + "\n"
 
 
@@ -450,9 +461,8 @@ class ReplicatorShell(App[None]):
 
     CSS = """
     Screen { background: #1c1612; color: #f6f1e7; }
-    #map { height: 1fr; min-height: 22; margin: 0 2; color: #f6f1e7; background: #1c1612; }
-    #flow { height: 8; padding: 0 1; }
-    #chart { height: 16; margin: 0 2; padding: 1 2; background: #2a241e; color: #f6f1e7; }
+    #map { height: 9; margin: 1 2 0 2; color: #f6f1e7; background: #1c1612; }
+    #chart { height: 1fr; margin: 0 2; padding: 1 2; background: #2a241e; color: #f6f1e7; }
     StageCard {
         width: 1fr;
         height: 6;
@@ -492,13 +502,13 @@ class ReplicatorShell(App[None]):
         self.selected = 0
         self.cursor: Optional[int] = None
         self._playing = None
+        self._follow = True
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
-        yield Static(id="map")
-        yield Horizontal(id="flow")
-        yield Static(id="chart")
-        yield Static(id="detail")
+        yield Static(id="map", markup=False)
+        yield Static(id="chart", markup=False)
+        yield Static(id="detail", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -539,8 +549,10 @@ class ReplicatorShell(App[None]):
     def _show(self) -> None:
         view, label, caption = self._at_cursor()
         self.board = stage_board(view)
-        if self._playing is not None:
-            focus = self._beats()[0 if self.cursor is None else self.cursor].get("focus") or "power"
+        if self._follow:
+            beats = self._beats()
+            index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor or 0, len(beats) - 1))
+            focus = beats[index].get("focus") or "power"
             for index, item in enumerate(self.board):
                 if item["id"] == focus:
                     self.selected = index
@@ -548,17 +560,6 @@ class ReplicatorShell(App[None]):
         if self.selected >= len(self.board):
             self.selected = 0
         stage = self.board[self.selected]
-        flow = self.query_one("#flow", Horizontal)
-        cards = list(self.query(StageCard))
-        if len(cards) != len(self.board):
-            for item in self.board:
-                flow.mount(StageCard(item))
-            cards = list(self.query(StageCard))
-        for card, item in zip(cards, self.board):
-            card.stage = item
-            card.set_classes(item["state"])
-            card.set_class(item["id"] == stage["id"], "selected")
-            card.update(f"{item['state']}\n{item['summary']}")
         self.query_one("#map", Static).update(flowchart(self.board, stage["id"]))
         charts = (
             f"{label}.  {caption}\n"
@@ -581,6 +582,7 @@ class ReplicatorShell(App[None]):
     def action_move(self, step: int) -> None:
         if not self.board:
             return
+        self._follow = False
         self.selected = (self.selected + step) % len(self.board)
         self._show()
 
@@ -597,6 +599,7 @@ class ReplicatorShell(App[None]):
             self._playing = None
             return
         # Always start at the top so a finished log plays through as a run.
+        self._follow = True
         self.cursor = 0
         self._show()
         self._playing = self.set_interval(0.18, self._play_tick)

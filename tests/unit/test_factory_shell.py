@@ -78,8 +78,8 @@ def test_stages_follow_the_process():
     assert beats[0]["readout"]["tasks"] == []
     assert any(task.get("output") == "silicon_ore" for task in beats[-1]["readout"]["tasks"])
     drawn = flowchart(list(board.values()), "dig")
-    assert "▼" in drawn
-    assert "◀ now" in drawn
+    assert "──▶" in drawn
+    assert "you are here" in drawn
     assert "Dig" in drawn
 
 
@@ -93,11 +93,10 @@ def test_shell_shows_the_flow(tmp_path):
         app = ReplicatorShell(path)
         async with app.run_test() as pilot:
             await pilot.pause()
-            detail = app.query_one("#detail")
-            rendered = str(detail.render())
-            assert "Power" in rendered
-            await pilot.press("right")
-            rendered = str(app.query_one("#detail").render())
-            assert "Dig" in rendered
+            chart = str(app.query_one("#map").render())
+            assert "you are here" in chart
+            assert "Dig" in chart
+            detail = str(app.query_one("#detail").render())
+            assert "Dig" in detail
 
     asyncio.run(launch())
