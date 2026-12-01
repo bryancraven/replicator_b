@@ -5,10 +5,13 @@ import asyncio
 from factory_console import build_readout
 from factory_shell import (
     chain_view,
+    chapters,
     dependency_chart,
     explain,
+    finish_spark,
     flowchart,
     frame_hours,
+    playhead,
     process_map,
     readout_at,
     stage_board,
@@ -78,7 +81,16 @@ def test_stages_follow_the_process():
     assert "[silicon ore]" in chains
     assert "pure silicon" in chains
     assert "[pure silicon]" not in chains
-    assert "same time" in chains
+    assert "same time" in chains or "at the same time" in chains or "while the others" in chains
+    beats = storyboard(build_readout(_log()))
+    early = beats[0]["readout"]
+    final = beats[-1]["readout"]
+    ghosted = chain_view(early, final)
+    assert "<silicon ore>" in ghosted
+    assert "[silicon ore]" not in ghosted
+    assert "●" in playhead(0, len(beats))
+    assert len(finish_spark(beats)) == len(beats)
+    assert chapters(beats)[0][0] == "Power"
     beats = storyboard(build_readout(_log()))
     assert len(beats) >= 3
     assert beats[0]["readout"]["tasks"] == []

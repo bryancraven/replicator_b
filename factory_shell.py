@@ -388,23 +388,79 @@ CHAINS = (
 )
 
 
-def chain_view(readout: Dict[str, Any]) -> str:
-    """Parallel chains. Brackets mark a step that has already finished."""
-    done = {str(task.get("output") or "") for task in readout.get("tasks") or []}
+def _done_names(readout: Dict[str, Any]) -> set:
+    return {str(task.get("output") or "") for task in readout.get("tasks") or []}
+
+
+def chain_name_for(output: str) -> Optional[str]:
+    for name, steps in CHAINS:
+        if output in steps:
+            return name
+    return None
+
+
+def chain_view(
+    readout: Dict[str, Any],
+    final: Optional[Dict[str, Any]] = None,
+    active: Optional[str] = None,
+) -> str:
+    """Parallel chains. Brackets are done now. Angle brackets are still ahead."""
+    done = _done_names(readout)
+    later = _done_names(final) - done if final else set()
     lines = [
-        "Parallel chains. Boxes in a row depend on the one to their left.",
-        "Different rows can run at the same time. Brackets mean finished.",
+        "Parallel chains. A row can run while the others run.",
+        "In a row, each step waits on the step to its left.",
+        "[done]   <ahead>   plain = never in this run",
         "",
     ]
     for name, steps in CHAINS:
         parts = []
         for step in steps:
             label = step.replace("_", " ")
-            parts.append(f"[{label}]" if step in done else label)
-        lines.append(f"{name:<10} " + " → ".join(parts))
+            if step in done:
+                parts.append(f"[{label}]")
+            elif step in later:
+                parts.append(f"<{label}>")
+            else:
+                parts.append(label)
+        marker = ">" if name == active else " "
+        lines.append(f"{marker}{name:<10} " + " → ".join(parts))
     lines.append("")
-    lines.append("All of these chains meet when a module for the copy is built.")
+    lines.append("The rows meet when a module for the copy is built.")
     return "\n".join(lines)
+
+
+def playhead(index: int, total: int, width: int = 42) -> str:
+    """Loom-style scrub bar. The dot is the moment you are watching."""
+    if total <= 1:
+        return "●  1/1"
+    pos = int(round(index / (total - 1) * (width - 1)))
+    bar = ["─"] * width
+    bar[max(0, min(width - 1, pos))] = "●"
+    return "".join(bar) + f"  {index + 1}/{total}"
+
+
+def finish_spark(beats: List[Dict[str, Any]]) -> str:
+    """How finished work accumulates. The shape is the whole run."""
+    counts = [len(beat["readout"].get("tasks") or []) for beat in beats]
+    if not counts:
+        return ""
+    glyphs = "▁▂▃▄▅▆▇█"
+    peak = max(counts) or 1
+    return "".join(glyphs[min(7, int(value / peak * 7))] for value in counts)
+
+
+def chapters(beats: List[Dict[str, Any]]) -> List[tuple]:
+    """First beat where each stage becomes the thing that just happened."""
+    found = []
+    seen = set()
+    for index, beat in enumerate(beats):
+        focus = beat.get("focus") or "power"
+        if focus in seen:
+            continue
+        seen.add(focus)
+        found.append((STAGE_TITLE.get(focus, focus), index))
+    return found
 
 
 def stock_chart(readout: Dict[str, Any]) -> str:
@@ -522,6 +578,9 @@ class ReplicatorShell(App[None]):
         Binding("left_square_bracket", "step(-1)", "Back"),
         Binding("right_square_bracket", "step(1)", "Forward"),
         Binding("space", "play", "Play"),
+        Binding("minus", "speed(-1)", "Slower"),
+        Binding("equals", "speed(1)", "Faster"),
+        Binding("n", "chapter", "Chapter"),
         Binding("r", "reload", "Reload"),
         Binding("q", "quit", "Quit"),
     ]
@@ -535,6 +594,7 @@ class ReplicatorShell(App[None]):
         self.cursor: Optional[int] = None
         self._playing = None
         self._follow = True
+        self._delay = 0.18
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
@@ -593,11 +653,21 @@ class ReplicatorShell(App[None]):
             self.selected = 0
         stage = self.board[self.selected]
         self.query_one("#map", Static).update(flowchart(self.board, stage["id"]))
+        beats = self._beats()
+        index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor or 0, len(beats) - 1))
+        focus = beats[index].get("focus") or "power"
+        active_chain = None
+        if beats[index]["caption"].startswith("Finished "):
+            active_chain = chain_name_for(beats[index]["caption"].replace("Finished ", "").replace(" ", "_"))
         charts = (
-            f"{label}.  {caption}\n"
-            "[ back    ] forward    space plays the run from the start.\n\n"
-            + chain_view(view)
-            + "\n\n"
+            playhead(index, len(beats))
+            + "\n"
+            + finish_spark(beats)
+            + "   finished work across the whole run. the dot above is now.\n"
+            + f"{label}.  {caption}\n"
+            + "space plays from the start.  - slower  = faster  n next chapter.\n\n"
+            + chain_view(view, self.readout, active_chain)
+            + "\n"
             + stock_chart(view)
         )
         self.query_one("#chart", Static).update(charts)
@@ -632,7 +702,7 @@ class ReplicatorShell(App[None]):
         self._follow = True
         self.cursor = 0
         self._show()
-        self._playing = self.set_interval(0.18, self._play_tick)
+        self._playing = self.set_interval(self._delay, self._play_tick)
 
     def _play_tick(self) -> None:
         beats = self._beats()
@@ -645,6 +715,27 @@ class ReplicatorShell(App[None]):
             self._show()
             return
         self.cursor += 1
+        self._show()
+
+    def action_speed(self, direction: int) -> None:
+        steps = (0.45, 0.28, 0.18, 0.1, 0.05)
+        current = min(range(len(steps)), key=lambda index: abs(steps[index] - self._delay))
+        current = max(0, min(len(steps) - 1, current + direction))
+        self._delay = steps[current]
+        if self._playing is not None:
+            self._playing.stop()
+            self._playing = self.set_interval(self._delay, self._play_tick)
+
+    def action_chapter(self) -> None:
+        beats = self._beats()
+        index = 0 if self.cursor is None else self.cursor
+        for _title, beat_index in chapters(beats):
+            if beat_index > index:
+                self._follow = True
+                self.cursor = beat_index
+                self._show()
+                return
+        self.cursor = 0
         self._show()
 
     def action_reload(self) -> None:

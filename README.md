@@ -81,7 +81,7 @@ The behavior the tests lock in is written up in `docs/replication-assessment-and
 
 The app is a local full-screen shell, the same kind of program as a terminal assistant. It reads the log. It does not open a browser page.
 
-The top row is the plant: **Power → Dig → Refine → Make parts → Build copy**. Under it, the parallel chains are drawn out. Silicon, iron, copper, aluminum, lithium, magnets, carbon, and software can run at the same time. Inside one chain, each box waits on the box to its left. Brackets mean that step has finished. The chains meet when a module for the copy is built. Left and right move along the top row. `[` and `]` step one beat. Space plays the saved run from the start. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
+The top row is the plant: **Power → Dig → Refine → Make parts → Build copy**. Under it, the parallel chains are drawn out. Silicon, iron, copper, aluminum, lithium, magnets, carbon, and software can run at the same time. Inside one chain, each box waits on the box to its left. Brackets mean that step has finished. Angle brackets are a ghost of a step this run will reach later. A bar under the chains is the playhead, and the sparkline behind it is the whole run. `-` and `=` change playback speed. `n` jumps to the next stage. The chains meet when a module for the copy is built. Left and right move along the top row. `[` and `]` step one beat. Space plays the saved run from the start. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
 
 ```bash
 python3 factory_shell.py
