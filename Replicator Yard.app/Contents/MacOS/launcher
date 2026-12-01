@@ -47,12 +47,15 @@ osascript - "$ROOT" "$PY" <<'APPLESCRIPT'
 on run argv
   set projectRoot to item 1 of argv
   set py to item 2 of argv
-  set cmd to "cd " & quoted form of projectRoot & " && exec " & quoted form of py & " -u factory_shell.py --log " & quoted form of (projectRoot & "/factory_simulation_log.json")
+  set cmd to "cd " & quoted form of projectRoot & " && export TERM=xterm-256color COLORTERM=truecolor && printf '\\033[8;50;170t' && exec " & quoted form of py & " -u factory_shell.py --log " & quoted form of (projectRoot & "/factory_simulation_log.json")
   tell application "Terminal"
     activate
     do script cmd
-    delay 0.4
-    set bounds of front window to {40, 30, 1680, 1040}
+    delay 0.6
+    try
+      set bounds of front window to {80, 50, 1400, 920}
+    end try
+    activate
   end tell
 end run
 APPLESCRIPT

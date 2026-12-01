@@ -354,18 +354,18 @@ class ReplicatorShell(App[None]):
     """Level-1 process overview: the flow, the buffers, and one trend."""
 
     CSS = """
-    Screen { background: #2b2b2b; color: #d0d0d0; }
-    #map { height: 8; margin: 1 2 0 2; }
+    Screen { background: #1c1612; color: #f6f1e7; }
+    #map { height: 8; margin: 1 2 0 2; color: #f6f1e7; background: #1c1612; }
     #flow { height: 8; padding: 0 1; }
-    #chart { height: 16; margin: 0 2; padding: 1 2; background: #333333; }
+    #chart { height: 16; margin: 0 2; padding: 1 2; background: #2a241e; color: #f6f1e7; }
     StageCard {
         width: 1fr;
         height: 6;
         margin: 0 1;
         padding: 1 1;
-        background: #3a3a3a;
-        color: #d0d0d0;
-        border: solid #6a6a6a;
+        background: #3a332c;
+        color: #f6f1e7;
+        border: solid #c9bba4;
         content-align: center middle;
     }
     StageCard.blocked, StageCard.empty { background: #7d2e2a; color: #f4ecdc; }
@@ -375,7 +375,8 @@ class ReplicatorShell(App[None]):
         height: 1fr;
         margin: 1 2;
         padding: 1 2;
-        background: #333333;
+        background: #2a241e;
+        color: #f6f1e7;
     }
     """
     BINDINGS = [
@@ -409,6 +410,12 @@ class ReplicatorShell(App[None]):
         self.title = "Replicator"
         self.sub_title = "process overview"
         self._load()
+        # The Mac app resizes Terminal after launch. Paint again once it has a size.
+        self.set_timer(0.6, self._show)
+
+    def on_resize(self, event) -> None:
+        if self.is_mounted and self.readout:
+            self._show()
 
     def _at_cursor(self) -> tuple[Dict[str, Any], str]:
         hours = frame_hours(self.readout)
