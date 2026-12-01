@@ -4,6 +4,7 @@ import asyncio
 
 from factory_console import build_readout
 from factory_shell import (
+    chain_view,
     dependency_chart,
     explain,
     flowchart,
@@ -73,6 +74,11 @@ def test_stages_follow_the_process():
     assert "you are here" in process_map(board.values() if False else list(board.values()), "make")
     assert "silicon_ore" in stock_chart(build_readout(_log()))
     assert "Make parts" in dependency_chart(list(board.values()))
+    chains = chain_view(build_readout(_log()))
+    assert "[silicon ore]" in chains
+    assert "pure silicon" in chains
+    assert "[pure silicon]" not in chains
+    assert "same time" in chains
     beats = storyboard(build_readout(_log()))
     assert len(beats) >= 3
     assert beats[0]["readout"]["tasks"] == []

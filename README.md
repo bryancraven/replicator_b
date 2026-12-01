@@ -81,7 +81,7 @@ The behavior the tests lock in is written up in `docs/replication-assessment-and
 
 The app is a local full-screen shell, the same kind of program as a terminal assistant. It reads the log. It does not open a browser page.
 
-The main picture is a vertical flowchart, the same shape as a mermaid graph: **Power** down to **Dig**, **Refine**, **Make parts**, and **Build copy**. The stage you are on is marked. Left and right move. `[` and `]` step one beat. Space plays the saved run from the first moment: machines come online, blocked work appears, then each finished output. The log shipped with the repo is a 48 hour run. Under each stage name is a tank. The fullest stage is a full bar, so you can see where material has piled up. A stage stays gray unless it is working, low, or blocked. Under the map are charts for finished stock, waits, and how much each stage has handed to the next. The lower pane says what finished there and why a stage stopped. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
+The top row is the plant: **Power → Dig → Refine → Make parts → Build copy**. Under it, the parallel chains are drawn out. Silicon, iron, copper, aluminum, lithium, magnets, carbon, and software can run at the same time. Inside one chain, each box waits on the box to its left. Brackets mean that step has finished. The chains meet when a module for the copy is built. Left and right move along the top row. `[` and `]` step one beat. Space plays the saved run from the start. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
 
 ```bash
 python3 factory_shell.py

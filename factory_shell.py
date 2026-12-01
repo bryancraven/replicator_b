@@ -375,6 +375,38 @@ def _bars(pairs: List[tuple], width: int = 24) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Parallel lanes. A box on the right cannot start until the box on its left exists.
+CHAINS = (
+    ("Silicon", ("silicon_ore", "pure_silicon", "silicon_wafer", "integrated_circuit")),
+    ("Iron", ("iron_ore", "steel")),
+    ("Copper", ("copper_ore", "copper_wire", "electric_motor")),
+    ("Aluminum", ("aluminum_ore", "aluminum_sheet")),
+    ("Lithium", ("lithium_ore", "lithium_compound", "battery_cell")),
+    ("Magnets", ("rare_earth_ore", "rare_earth_magnets")),
+    ("Carbon", ("carbon_ore", "polymer_resin", "plastic")),
+    ("Software", ("plc_program", "control_board")),
+)
+
+
+def chain_view(readout: Dict[str, Any]) -> str:
+    """Parallel chains. Brackets mark a step that has already finished."""
+    done = {str(task.get("output") or "") for task in readout.get("tasks") or []}
+    lines = [
+        "Parallel chains. Boxes in a row depend on the one to their left.",
+        "Different rows can run at the same time. Brackets mean finished.",
+        "",
+    ]
+    for name, steps in CHAINS:
+        parts = []
+        for step in steps:
+            label = step.replace("_", " ")
+            parts.append(f"[{label}]" if step in done else label)
+        lines.append(f"{name:<10} " + " → ".join(parts))
+    lines.append("")
+    lines.append("All of these chains meet when a module for the copy is built.")
+    return "\n".join(lines)
+
+
 def stock_chart(readout: Dict[str, Any]) -> str:
     """Relative amounts of what has been finished."""
     totals: Dict[str, float] = {}
@@ -564,11 +596,9 @@ class ReplicatorShell(App[None]):
         charts = (
             f"{label}.  {caption}\n"
             "[ back    ] forward    space plays the run from the start.\n\n"
+            + chain_view(view)
+            + "\n\n"
             + stock_chart(view)
-            + "\n"
-            + wait_chart(view)
-            + "\n"
-            + dependency_chart(self.board)
         )
         self.query_one("#chart", Static).update(charts)
         intro = ""
