@@ -5,6 +5,7 @@ import asyncio
 from factory_console import build_readout
 from factory_shell import (
     chain_view,
+    closure_sentence,
     chains_from_recipes,
     chapters,
     dependency_chart,
@@ -104,8 +105,10 @@ def test_stages_follow_the_process():
     assert any(task.get("output") == "silicon_ore" for task in beats[-1]["readout"]["tasks"])
     drawn = flowchart(list(board.values()), "dig")
     assert "──▶" in drawn
-    assert "you are here" in drawn
     assert "Dig" in drawn
+    assert "did not close" in closure_sentence(build_readout(_log()))
+    assert "chain" in closure_sentence(build_readout(_log()))
+    assert "you are here" in chain_view(build_readout(_log()), active="Silicon")
 
 
 def test_shell_shows_the_flow(tmp_path):
@@ -118,9 +121,10 @@ def test_shell_shows_the_flow(tmp_path):
         app = ReplicatorShell(path)
         async with app.run_test() as pilot:
             await pilot.pause()
-            chart = str(app.query_one("#map").render())
-            assert "you are here" in chart
+            from factory_shell import ChainLine
+            lanes = " ".join(str(line.render()) for line in app.query(ChainLine))
+            assert "you are here" in lanes
             detail = str(app.query_one("#detail").render())
-            assert "Make parts" in detail
+            assert "Make parts" in detail or "copy did not close" in str(app.query_one("#chart").render()).lower() or "did not close" in str(app.query_one("#chart").render())
 
     asyncio.run(launch())

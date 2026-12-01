@@ -322,7 +322,7 @@ def flowchart(board: List[Dict[str, Any]], selected: str) -> str:
         titles.append(f"{side} {stage['title'][:inner].ljust(inner)} {side}")
         states.append(f"{side} {stage['state'][:inner].ljust(inner)} {side}")
         bottoms.append(("╚" if here else "└") + edge * (inner + 2) + ("╝" if here else "┘"))
-        marks.append("you are here".center(inner + 4) if here else " " * (inner + 4))
+        marks.append(" " * (inner + 4))
     link_top = "   "
     link_mid = "──▶"
     rows = [
@@ -444,6 +444,23 @@ def _done_names(readout: Dict[str, Any]) -> set:
     return {str(task.get("output") or "") for task in readout.get("tasks") or []}
 
 
+def frontier_chain(readout: Dict[str, Any], stage_id: Optional[str] = None) -> Optional[str]:
+    """The chain whose next unfinished step is the one in front of you."""
+    done = _done_names(readout)
+    fallback = None
+    for name, steps in current_chains():
+        for index, step in enumerate(steps):
+            if step in done:
+                continue
+            if index > 0 and steps[index - 1] not in done:
+                break
+            if stage_id is None or output_stage(step) == stage_id:
+                return name
+            fallback = fallback or name
+            break
+    return fallback
+
+
 def chain_name_for(output: str) -> Optional[str]:
     for name, steps in current_chains():
         if output in steps:
@@ -475,8 +492,8 @@ def chain_view(
                 parts.append(f"<{label}>")
             else:
                 parts.append(label)
-        marker = ">" if name == active else " "
-        lines.append(f"{marker}{name:<10} " + " → ".join(parts))
+        marker = "  ◀ you are here" if name == active else ""
+        lines.append(f"{name:<10} " + " → ".join(parts) + marker)
     lines.append("")
     lines.append("The rows meet when a module for the copy is built.")
     return "\n".join(lines)
@@ -497,10 +514,36 @@ def _chain_rows(readout: Dict[str, Any], final: Optional[Dict[str, Any]], active
                 parts.append(f"<{label}>")
             else:
                 parts.append(label)
-        marker = ">" if name == active else " "
-        text = f"{marker}{name:<12} " + " → ".join(parts)
+        marker = "◀ you are here  " if name == active else " " * 16
+        text = f"{name:<12} " + " → ".join(parts) + "  " + marker.rstrip()
         rows.append((text, output_stage(steps[0])))
     return rows
+
+
+def closure_sentence(readout: Dict[str, Any]) -> str:
+    """One line: the copy closed, or the first unfinished step and its chain."""
+    done = _done_names(readout)
+    built = [name for name in done if name.endswith("_module")]
+    if built:
+        return f"The copy closed. {plain(built[0])} is built."
+    for name, steps in current_chains():
+        for index, step in enumerate(steps):
+            if step in done:
+                continue
+            if index > 0 and steps[index - 1] not in done:
+                break
+            reason = ""
+            for note in reversed(readout.get("notes") or []):
+                message = str(note.get("message") or "")
+                if step in message.replace(" ", "_") or plain(step) in message:
+                    if " blocked - " in message:
+                        reason = " It is blocked: " + message.split(" blocked - ", 1)[1].rstrip(".") + "."
+                    break
+            return (
+                f"The copy did not close. {plain(step)} has not been finished, "
+                f"on the {name} chain.{reason}"
+            )
+    return "The copy did not close. No module has been built."
 
 
 def playhead(index: int, total: int, width: int = 42) -> str:
@@ -741,16 +784,15 @@ class ReplicatorShell(App[None]):
         self.query_one("#map", Static).update(flowchart(self.board, stage["id"]))
         beats = self._beats()
         index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor or 0, len(beats) - 1))
-        focus = beats[index].get("focus") or "power"
-        active_chain = None
-        if beats[index]["caption"].startswith("Finished "):
-            active_chain = chain_name_for(beats[index]["caption"].replace("Finished ", "").replace(" ", "_"))
+        caption = beats[index]["caption"]
+        if caption.startswith("Finished "):
+            active_chain = chain_name_for(caption.replace("Finished ", "").replace(" ", "_"))
+        else:
+            active_chain = frontier_chain(view, stage["id"])
+        at_end = self.cursor is None or index == len(beats) - 1
+        status = closure_sentence(self.readout) if at_end and self._playing is None else caption
         self.query_one("#chart", Static).update(
-            playhead(index, len(beats))
-            + "  "
-            + caption
-            + "\n"
-            + finish_spark(beats)
+            playhead(index, len(beats)) + "  " + status + "\n" + finish_spark(beats)
         )
         lanes = self.query_one("#lanes", Vertical)
         rows = _chain_rows(view, self.readout, active_chain)
@@ -773,28 +815,18 @@ class ReplicatorShell(App[None]):
         self._follow = False
         self.select_stage(stage_id)
 
-    def action_live(self) -> None:
-        """Advance a live factory and append that moment to the screen."""
-        factory = getattr(self, "_factory", None)
-        if factory is None:
-            from self_replicating_factory_sim import CONFIG, Factory
-            config = dict(CONFIG)
-            config["enable_weather"] = False
-            factory = Factory(config)
-            factory.queue_replication_targets()
-            self._factory = factory
-        before = len(factory.completed_tasks)
-        for _step in range(30):
-            factory.simulate_step(0.1)
-            if len(factory.completed_tasks) > before:
-                break
-        report = {
+    def _snapshot(self, factory) -> Dict[str, Any]:
+        modules: Dict[str, int] = {}
+        for state in factory.module_states.values():
+            if not state.is_failed:
+                modules[state.module_type] = modules.get(state.module_type, 0) + 1
+        return {
             "final_status": {
                 "time": factory.time,
                 "completed_tasks": len(factory.completed_tasks),
                 "active_tasks": len(factory.active_tasks),
                 "blocked_tasks": len(factory.blocked_tasks),
-                "modules": {},
+                "modules": modules,
                 "waste_total": factory.waste_stream.get_total_waste(),
             },
             "metrics": factory.metrics,
@@ -807,10 +839,34 @@ class ReplicatorShell(App[None]):
                     "energy_consumed": task.energy_consumed,
                     "completion_time": task.completion_time,
                 }
-                for task in factory.completed_tasks
+                for task in factory.completed_tasks[-100:]
             ],
             "log_entries": factory.log_entries[-400:],
         }
+
+    def action_live(self) -> None:
+        """Step the one factory and append that moment to this same log."""
+        from self_replicating_factory_sim import CONFIG, Factory
+
+        factory = getattr(self, "_factory", None)
+        if factory is None:
+            config = dict(CONFIG)
+            config["enable_weather"] = False
+            factory = Factory(config)
+            factory.queue_replication_targets()
+            self._factory = factory
+            target = len(self.readout.get("tasks") or [])
+            steps = 0
+            while len(factory.completed_tasks) < target and steps < 1500:
+                factory.simulate_step(0.1)
+                steps += 1
+        before = len(factory.completed_tasks)
+        for _step in range(40):
+            factory.simulate_step(0.1)
+            if len(factory.completed_tasks) > before:
+                break
+        report = self._snapshot(factory)
+        self.log_path.write_text(json.dumps(report), encoding="utf-8")
         self.readout = build_readout(report)
         self._story = None
         self._follow = True
