@@ -211,6 +211,103 @@ def readout_at(readout: Dict[str, Any], hour: float, *, final: bool = False) -> 
     return sliced
 
 
+def _blank_readout(readout: Dict[str, Any]) -> Dict[str, Any]:
+    blank = dict(readout)
+    blank["tasks"] = []
+    blank["notes"] = []
+    blank["modules"] = []
+    blank["series"] = []
+    blank["completed"] = 0
+    blank["active"] = 0
+    blank["blocked"] = 0
+    blank["empty"] = False
+    return blank
+
+
+def _with_progress(
+    readout: Dict[str, Any],
+    tasks: List[Dict[str, Any]],
+    notes: List[Dict[str, Any]],
+    modules: Dict[str, int],
+) -> Dict[str, Any]:
+    view = dict(readout)
+    view["tasks"] = list(tasks)
+    view["notes"] = list(notes)
+    view["modules"] = [{"name": name, "ready": count} for name, count in sorted(modules.items())]
+    view["completed"] = len(tasks)
+    view["series"] = []
+    view["empty"] = False
+    return view
+
+
+def _focus_for_message(message: str) -> str:
+    lowered = message.lower()
+    if "initialized module" in lowered:
+        kind = lowered.split()[-1].rsplit("_", 1)[0]
+        return MODULE_STAGE.get(kind, "copy")
+    for stage, keys in NOTE_KEYS.items():
+        if any(key in lowered for key in keys):
+            return stage
+    return "power"
+
+
+def storyboard(readout: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Ordered beats of a run. Identical timestamps stay separate so play can move."""
+    beats = [
+        {
+            "caption": "Run starts. Nothing has moved yet.",
+            "readout": _blank_readout(readout),
+            "focus": "power",
+        }
+    ]
+    modules: Dict[str, int] = {}
+    notes: List[Dict[str, Any]] = []
+    tasks: List[Dict[str, Any]] = []
+    for event in readout.get("events") or readout.get("notes") or []:
+        message = str(event.get("message") or "")
+        if "blocked" in message.lower() or event.get("level") in ("WARNING", "ERROR"):
+            notes = notes + [event]
+        if "initialized module" in message.lower():
+            kind = message.split()[-1].rsplit("_", 1)[0]
+            modules[kind] = modules.get(kind, 0) + 1
+        beats.append(
+            {
+                "caption": message or "Log line",
+                "readout": _with_progress(readout, tasks, notes, modules),
+                "focus": _focus_for_message(message),
+            }
+        )
+    ordered = sorted(
+        readout.get("tasks") or [],
+        key=lambda task: float(task.get("finished") or 0),
+    )
+    for task in ordered:
+        tasks = tasks + [task]
+        beats.append(
+            {
+                "caption": f"Finished {task.get('output')}",
+                "readout": _with_progress(readout, tasks, notes, modules),
+                "focus": output_stage(str(task.get("output") or "")),
+            }
+        )
+    return beats
+
+
+def flowchart(board: List[Dict[str, Any]], selected: str) -> str:
+    """Vertical flowchart, the same shape as a mermaid graph."""
+    lines = ["flowchart TD"]
+    for index, stage in enumerate(board):
+        here = "   ◀ now" if stage["id"] == selected else ""
+        lines.append("┌──────────────────┐")
+        lines.append(f"│ {stage['title']:<16} │{here}")
+        lines.append(f"│ {stage['state']:<16} │")
+        lines.append("└──────────────────┘")
+        if index < len(board) - 1:
+            lines.append("          │")
+            lines.append("          ▼")
+    return "\n".join(lines)
+
+
 def _tank(amount: float, peak: float) -> str:
     cells = 10
     filled = 0 if peak <= 0 else int(round(cells * min(1.0, amount / peak)))
@@ -355,7 +452,7 @@ class ReplicatorShell(App[None]):
 
     CSS = """
     Screen { background: #1c1612; color: #f6f1e7; }
-    #map { height: 8; margin: 1 2 0 2; color: #f6f1e7; background: #1c1612; }
+    #map { height: 1fr; min-height: 22; margin: 0 2; color: #f6f1e7; background: #1c1612; }
     #flow { height: 8; padding: 0 1; }
     #chart { height: 16; margin: 0 2; padding: 1 2; background: #2a241e; color: #f6f1e7; }
     StageCard {
@@ -417,19 +514,22 @@ class ReplicatorShell(App[None]):
         if self.is_mounted and self.readout:
             self._show()
 
-    def _at_cursor(self) -> tuple[Dict[str, Any], str]:
-        hours = frame_hours(self.readout)
-        index = len(hours) - 1 if self.cursor is None else max(0, min(self.cursor, len(hours) - 1))
-        hour = hours[index]
-        final = index == len(hours) - 1
-        view = readout_at(self.readout, hour, final=final)
-        label = f"{hour:g} h"
-        if self.readout.get("hours"):
-            label += f" of {float(self.readout['hours']):g} h"
-        return view, label
+    def _beats(self) -> List[Dict[str, Any]]:
+        cached = getattr(self, "_story", None)
+        if cached is None:
+            self._story = storyboard(self.readout)
+        return self._story
+
+    def _at_cursor(self) -> tuple[Dict[str, Any], str, str]:
+        beats = self._beats()
+        index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor, len(beats) - 1))
+        beat = beats[index]
+        label = f"step {index + 1} of {len(beats)}"
+        return beat["readout"], label, beat["caption"]
 
     def _load(self) -> None:
         self.readout, _full = load_board(self.log_path)
+        self._story = None
         self.cursor = None
         hours = self.readout.get("hours") or 0
         self.sub_title = "no log yet" if self.readout.get("empty") else f"{hours:.1f} h"
@@ -443,8 +543,14 @@ class ReplicatorShell(App[None]):
         self._show()
 
     def _show(self) -> None:
-        view, label = self._at_cursor()
+        view, label, caption = self._at_cursor()
         self.board = stage_board(view)
+        if self._playing is not None:
+            focus = self._beats()[0 if self.cursor is None else self.cursor].get("focus") or "power"
+            for index, item in enumerate(self.board):
+                if item["id"] == focus:
+                    self.selected = index
+                    break
         if self.selected >= len(self.board):
             self.selected = 0
         stage = self.board[self.selected]
@@ -459,9 +565,10 @@ class ReplicatorShell(App[None]):
             card.set_classes(item["state"])
             card.set_class(item["id"] == stage["id"], "selected")
             card.update(f"{item['state']}\n{item['summary']}")
-        self.query_one("#map", Static).update(process_map(self.board, stage["id"]))
+        self.query_one("#map", Static).update(flowchart(self.board, stage["id"]))
         charts = (
-            f"Time {label}.  [ back   ] forward   space plays a finished run.\n\n"
+            f"{label}.  {caption}\n"
+            "[ back    ] forward    space plays the run from the start.\n\n"
             + stock_chart(view)
             + "\n"
             + wait_chart(view)
@@ -484,10 +591,10 @@ class ReplicatorShell(App[None]):
         self._show()
 
     def action_step(self, step: int) -> None:
-        hours = frame_hours(self.readout)
+        beats = self._beats()
         if self.cursor is None:
-            self.cursor = len(hours) - 1
-        self.cursor = max(0, min(len(hours) - 1, self.cursor + step))
+            self.cursor = len(beats) - 1
+        self.cursor = max(0, min(len(beats) - 1, self.cursor + step))
         self._show()
 
     def action_play(self) -> None:
@@ -495,16 +602,19 @@ class ReplicatorShell(App[None]):
             self._playing.stop()
             self._playing = None
             return
-        self.cursor = 0 if self.cursor is None else self.cursor
-        self._playing = self.set_interval(0.4, self._play_tick)
+        # Always start at the top so a finished log plays through as a run.
+        self.cursor = 0
+        self._show()
+        self._playing = self.set_interval(0.6, self._play_tick)
 
     def _play_tick(self) -> None:
-        hours = frame_hours(self.readout)
-        if self.cursor is None or self.cursor >= len(hours) - 1:
+        beats = self._beats()
+        if self.cursor is None:
+            self.cursor = 0
+        if self.cursor >= len(beats) - 1:
             if self._playing is not None:
                 self._playing.stop()
                 self._playing = None
-            self.cursor = None
             self._show()
             return
         self.cursor += 1

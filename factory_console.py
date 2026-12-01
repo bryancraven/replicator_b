@@ -74,18 +74,19 @@ def build_readout(data: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     notes = []
+    events = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         message = str(entry.get("message") or "")
+        event = {
+            "hour": entry.get("timestamp"),
+            "level": str(entry.get("level") or "INFO"),
+            "message": message,
+        }
+        events.append(event)
         if "blocked" in message.lower() or entry.get("level") in ("WARNING", "ERROR"):
-            notes.append(
-                {
-                    "hour": entry.get("timestamp"),
-                    "level": str(entry.get("level") or "INFO"),
-                    "message": message,
-                }
-            )
+            notes.append(event)
 
     return {
         "hours": hours,
@@ -100,6 +101,7 @@ def build_readout(data: Dict[str, Any]) -> Dict[str, Any]:
         "series": series,
         "tasks": task_rows,
         "notes": notes[-80:],
+        "events": events[-400:],
         "empty": not tasks and not series and not modules,
     }
 

@@ -6,11 +6,13 @@ from factory_console import build_readout
 from factory_shell import (
     dependency_chart,
     explain,
+    flowchart,
     frame_hours,
     process_map,
     readout_at,
     stage_board,
     stock_chart,
+    storyboard,
 )
 
 
@@ -71,6 +73,14 @@ def test_stages_follow_the_process():
     assert "you are here" in process_map(board.values() if False else list(board.values()), "make")
     assert "silicon_ore" in stock_chart(build_readout(_log()))
     assert "Make parts" in dependency_chart(list(board.values()))
+    beats = storyboard(build_readout(_log()))
+    assert len(beats) >= 3
+    assert beats[0]["readout"]["tasks"] == []
+    assert any(task.get("output") == "silicon_ore" for task in beats[-1]["readout"]["tasks"])
+    drawn = flowchart(list(board.values()), "dig")
+    assert "▼" in drawn
+    assert "◀ now" in drawn
+    assert "Dig" in drawn
 
 
 def test_shell_shows_the_flow(tmp_path):
