@@ -3213,11 +3213,6 @@ class Factory:
             "log_entries": self.log_entries[-1000:]
         }
 
-        with open("factory_simulation_log.json", "w") as f:
-            json.dump(results, f, indent=2, default=str)
-
-        print(f"\n📊 Results saved to factory_simulation_log.json")
-
         return results
 
 # ===============================================================================

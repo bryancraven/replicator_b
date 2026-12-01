@@ -252,7 +252,11 @@ def _focus_for_message(message: str) -> str:
 
 
 def storyboard(readout: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Ordered beats of a run. Identical timestamps stay separate so play can move."""
+    """Play order: the start, then blocks and finished outputs by time."""
+    modules = {
+        str(item.get("name")): int(item.get("ready") or 0)
+        for item in readout.get("modules") or []
+    }
     beats = [
         {
             "caption": "Run starts. Nothing has moved yet.",
@@ -260,34 +264,28 @@ def storyboard(readout: Dict[str, Any]) -> List[Dict[str, Any]]:
             "focus": "power",
         }
     ]
-    modules: Dict[str, int] = {}
+    moments = []
+    for note in readout.get("notes") or []:
+        moments.append((float(note.get("hour") or 0), 0, "note", note))
+    for task in readout.get("tasks") or []:
+        moments.append((float(task.get("finished") or 0), 1, "task", task))
+    moments.sort(key=lambda item: (item[0], item[1]))
     notes: List[Dict[str, Any]] = []
     tasks: List[Dict[str, Any]] = []
-    for event in readout.get("events") or readout.get("notes") or []:
-        message = str(event.get("message") or "")
-        if "blocked" in message.lower() or event.get("level") in ("WARNING", "ERROR"):
-            notes = notes + [event]
-        if "initialized module" in message.lower():
-            kind = message.split()[-1].rsplit("_", 1)[0]
-            modules[kind] = modules.get(kind, 0) + 1
+    for _hour, _order, kind, item in moments:
+        if kind == "note":
+            notes = notes + [item]
+            caption = str(item.get("message") or "Blocked")
+            focus = _focus_for_message(caption)
+        else:
+            tasks = tasks + [item]
+            caption = f"Finished {item.get('output')}"
+            focus = output_stage(str(item.get("output") or ""))
         beats.append(
             {
-                "caption": message or "Log line",
+                "caption": caption,
                 "readout": _with_progress(readout, tasks, notes, modules),
-                "focus": _focus_for_message(message),
-            }
-        )
-    ordered = sorted(
-        readout.get("tasks") or [],
-        key=lambda task: float(task.get("finished") or 0),
-    )
-    for task in ordered:
-        tasks = tasks + [task]
-        beats.append(
-            {
-                "caption": f"Finished {task.get('output')}",
-                "readout": _with_progress(readout, tasks, notes, modules),
-                "focus": output_stage(str(task.get("output") or "")),
+                "focus": focus,
             }
         )
     return beats
@@ -510,10 +508,6 @@ class ReplicatorShell(App[None]):
         # The Mac app resizes Terminal after launch. Paint again once it has a size.
         self.set_timer(0.6, self._show)
 
-    def on_resize(self, event) -> None:
-        if self.is_mounted and self.readout:
-            self._show()
-
     def _beats(self) -> List[Dict[str, Any]]:
         cached = getattr(self, "_story", None)
         if cached is None:
@@ -605,7 +599,7 @@ class ReplicatorShell(App[None]):
         # Always start at the top so a finished log plays through as a run.
         self.cursor = 0
         self._show()
-        self._playing = self.set_interval(0.6, self._play_tick)
+        self._playing = self.set_interval(0.18, self._play_tick)
 
     def _play_tick(self) -> None:
         beats = self._beats()
