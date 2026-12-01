@@ -156,7 +156,7 @@ def explain(stage: Dict[str, Any]) -> str:
         lines.append("Finished here")
         for task in stage["finished"][-8:]:
             lines.append(
-                f"  {task.get('finished')} h  {task.get('output')}  "
+                f"  {task.get('finished')} h  {plain(task.get('output'))}  "
                 f"made {task.get('actual')} of {task.get('quantity')}"
             )
         lines.append("")
@@ -224,20 +224,38 @@ def _blank_readout(readout: Dict[str, Any]) -> Dict[str, Any]:
     return blank
 
 
+def plain(name: str) -> str:
+    """carbon_ore becomes carbon ore."""
+    return str(name).replace("_", " ")
+
+
 def _with_progress(
     readout: Dict[str, Any],
     tasks: List[Dict[str, Any]],
     notes: List[Dict[str, Any]],
     modules: Dict[str, int],
+    hour: float,
 ) -> Dict[str, Any]:
     view = dict(readout)
     view["tasks"] = list(tasks)
     view["notes"] = list(notes)
     view["modules"] = [{"name": name, "ready": count} for name, count in sorted(modules.items())]
     view["completed"] = len(tasks)
-    view["series"] = []
+    view["series"] = [
+        row for row in readout.get("series") or []
+        if float(row.get("hour") or 0) <= hour + 1e-9
+    ]
     view["empty"] = False
     return view
+
+
+def moving_stage(board: List[Dict[str, Any]]) -> Optional[str]:
+    """The stage that is working, otherwise the one that is blocked."""
+    for state in ("working", "blocked"):
+        for stage in board:
+            if stage["state"] == state:
+                return stage["id"]
+    return None
 
 
 def _focus_for_message(message: str) -> str:
@@ -275,16 +293,17 @@ def storyboard(readout: Dict[str, Any]) -> List[Dict[str, Any]]:
     for _hour, _order, kind, item in moments:
         if kind == "note":
             notes = notes + [item]
-            caption = str(item.get("message") or "Blocked")
+            caption = plain(str(item.get("message") or "Blocked"))
             focus = _focus_for_message(caption)
         else:
             tasks = tasks + [item]
-            caption = f"Finished {item.get('output')}"
+            caption = f"Finished {plain(item.get('output'))}"
             focus = output_stage(str(item.get("output") or ""))
+        hour = float(item.get("hour") or item.get("finished") or 0)
         beats.append(
             {
                 "caption": caption,
-                "readout": _with_progress(readout, tasks, notes, modules),
+                "readout": _with_progress(readout, tasks, notes, modules, hour),
                 "focus": focus,
             }
         )
@@ -375,17 +394,50 @@ def _bars(pairs: List[tuple], width: int = 24) -> str:
     return "\n".join(lines) + "\n"
 
 
-# Parallel lanes. A box on the right cannot start until the box on its left exists.
-CHAINS = (
-    ("Silicon", ("silicon_ore", "pure_silicon", "silicon_wafer", "integrated_circuit")),
-    ("Iron", ("iron_ore", "steel")),
-    ("Copper", ("copper_ore", "copper_wire", "electric_motor")),
-    ("Aluminum", ("aluminum_ore", "aluminum_sheet")),
-    ("Lithium", ("lithium_ore", "lithium_compound", "battery_cell")),
-    ("Magnets", ("rare_earth_ore", "rare_earth_magnets")),
-    ("Carbon", ("carbon_ore", "polymer_resin", "plastic")),
-    ("Software", ("plc_program", "control_board")),
-)
+def chains_from_recipes() -> tuple:
+    """One lane per raw material, each a short path through the real recipes."""
+    from collections import defaultdict
+    from self_replicating_factory_sim import RECIPES
+
+    consumers = defaultdict(list)
+    roots = []
+    for recipe in RECIPES:
+        name = recipe.output.value
+        if not recipe.inputs and not name.endswith(("_program", "_firmware", "_model", "_system")):
+            roots.append(name)
+        for item in recipe.inputs:
+            consumers[item.value].append(name)
+    lanes = []
+    for ore in roots:
+        path = [ore]
+        seen = {ore}
+        node = ore
+        for _step in range(3):
+            nxt = [item for item in consumers[node] if item not in seen and not item.endswith("_module")]
+            if not nxt:
+                break
+            stem = ore.replace("_ore", "")
+            preferred = [item for item in nxt if stem and stem in item]
+            pool = preferred or nxt
+            pool.sort(key=lambda item: (0 if item.startswith("pure_") else 1, len(item), item))
+            node = pool[0]
+            seen.add(node)
+            path.append(node)
+        title = ore.replace("_ore", "").replace("_", " ").title()
+        lanes.append((title, tuple(path)))
+    lanes.append(("Software", ("plc_program", "control_board")))
+    return tuple(lanes)
+
+
+def current_chains() -> tuple:
+    try:
+        return chains_from_recipes()
+    except Exception:
+        return (
+            ("Silicon", ("silicon_ore", "pure_silicon", "silicon_wafer")),
+            ("Iron", ("iron_ore", "steel")),
+            ("Software", ("plc_program", "control_board")),
+        )
 
 
 def _done_names(readout: Dict[str, Any]) -> set:
@@ -393,7 +445,7 @@ def _done_names(readout: Dict[str, Any]) -> set:
 
 
 def chain_name_for(output: str) -> Optional[str]:
-    for name, steps in CHAINS:
+    for name, steps in current_chains():
         if output in steps:
             return name
     return None
@@ -413,10 +465,10 @@ def chain_view(
         "[done]   <ahead>   plain = never in this run",
         "",
     ]
-    for name, steps in CHAINS:
+    for name, steps in current_chains():
         parts = []
         for step in steps:
-            label = step.replace("_", " ")
+            label = plain(step)
             if step in done:
                 parts.append(f"[{label}]")
             elif step in later:
@@ -428,6 +480,27 @@ def chain_view(
     lines.append("")
     lines.append("The rows meet when a module for the copy is built.")
     return "\n".join(lines)
+
+
+def _chain_rows(readout: Dict[str, Any], final: Optional[Dict[str, Any]], active: Optional[str]):
+    """Text and stage id for each clickable chain."""
+    done = _done_names(readout)
+    later = _done_names(final) - done if final else set()
+    rows = []
+    for name, steps in current_chains():
+        parts = []
+        for step in steps:
+            label = plain(step)
+            if step in done:
+                parts.append(f"[{label}]")
+            elif step in later:
+                parts.append(f"<{label}>")
+            else:
+                parts.append(label)
+        marker = ">" if name == active else " "
+        text = f"{marker}{name:<12} " + " → ".join(parts)
+        rows.append((text, output_stage(steps[0])))
+    return rows
 
 
 def playhead(index: int, total: int, width: int = 42) -> str:
@@ -472,8 +545,8 @@ def stock_chart(readout: Dict[str, Any]) -> str:
             amount = float(task.get("actual") or 0)
         except (TypeError, ValueError):
             amount = 0
-        totals[name] = totals.get(name, 0) + amount
-    ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:8]
+        totals[plain(name)] = totals.get(plain(name), 0) + amount
+    ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)[:6]
     return "Finished stock\n" + _bars(ranked)
 
 
@@ -527,8 +600,19 @@ def load_board(path: Path) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Header, Static
+
+
+class ChainLine(Static):
+    """One parallel chain. Clicking it selects that stage."""
+
+    def __init__(self, text: str, stage_id: str) -> None:
+        super().__init__(text, markup=False)
+        self.stage_id = stage_id
+
+    def on_click(self) -> None:
+        self.app.jump_chain(self.stage_id)  # type: ignore[attr-defined]
 
 
 class StageCard(Static):
@@ -581,6 +665,7 @@ class ReplicatorShell(App[None]):
         Binding("minus", "speed(-1)", "Slower"),
         Binding("equals", "speed(1)", "Faster"),
         Binding("n", "chapter", "Chapter"),
+        Binding("s", "live", "Live step"),
         Binding("r", "reload", "Reload"),
         Binding("q", "quit", "Quit"),
     ]
@@ -600,6 +685,7 @@ class ReplicatorShell(App[None]):
         yield Header(show_clock=False)
         yield Static(id="map", markup=False)
         yield Static(id="chart", markup=False)
+        yield Vertical(id="lanes")
         yield Static(id="detail", markup=False)
         yield Footer()
 
@@ -643,8 +729,8 @@ class ReplicatorShell(App[None]):
         self.board = stage_board(view)
         if self._follow:
             beats = self._beats()
-            index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor or 0, len(beats) - 1))
-            focus = beats[index].get("focus") or "power"
+            beat_index = len(beats) - 1 if self.cursor is None else max(0, min(self.cursor or 0, len(beats) - 1))
+            focus = moving_stage(self.board) or beats[beat_index].get("focus") or "power"
             for index, item in enumerate(self.board):
                 if item["id"] == focus:
                     self.selected = index
@@ -659,25 +745,77 @@ class ReplicatorShell(App[None]):
         active_chain = None
         if beats[index]["caption"].startswith("Finished "):
             active_chain = chain_name_for(beats[index]["caption"].replace("Finished ", "").replace(" ", "_"))
-        charts = (
+        self.query_one("#chart", Static).update(
             playhead(index, len(beats))
+            + "  "
+            + caption
             + "\n"
             + finish_spark(beats)
-            + "   finished work across the whole run. the dot above is now.\n"
-            + f"{label}.  {caption}\n"
-            + "space plays from the start.  - slower  = faster  n next chapter.\n\n"
-            + chain_view(view, self.readout, active_chain)
-            + "\n"
-            + stock_chart(view)
         )
-        self.query_one("#chart", Static).update(charts)
+        lanes = self.query_one("#lanes", Vertical)
+        rows = _chain_rows(view, self.readout, active_chain)
+        existing = list(lanes.query(ChainLine))
+        if len(existing) != len(rows):
+            for text, stage_id in rows:
+                lanes.mount(ChainLine(text, stage_id))
+        else:
+            for widget, (text, stage_id) in zip(existing, rows):
+                widget.update(text)
+                widget.stage_id = stage_id
         intro = ""
         if self.readout.get("empty"):
             intro = (
-                "No log is loaded. Run the simulation, then press r.\n"
-                "This overview reads the log. It does not start a run.\n\n"
+                "No log is loaded. Press s to step a live factory, or r after a simulation.\n\n"
             )
         self.query_one("#detail", Static).update(intro + explain(stage))
+
+    def jump_chain(self, stage_id: str) -> None:
+        self._follow = False
+        self.select_stage(stage_id)
+
+    def action_live(self) -> None:
+        """Advance a live factory and append that moment to the screen."""
+        factory = getattr(self, "_factory", None)
+        if factory is None:
+            from self_replicating_factory_sim import CONFIG, Factory
+            config = dict(CONFIG)
+            config["enable_weather"] = False
+            factory = Factory(config)
+            factory.queue_replication_targets()
+            self._factory = factory
+        before = len(factory.completed_tasks)
+        for _step in range(30):
+            factory.simulate_step(0.1)
+            if len(factory.completed_tasks) > before:
+                break
+        report = {
+            "final_status": {
+                "time": factory.time,
+                "completed_tasks": len(factory.completed_tasks),
+                "active_tasks": len(factory.active_tasks),
+                "blocked_tasks": len(factory.blocked_tasks),
+                "modules": {},
+                "waste_total": factory.waste_stream.get_total_waste(),
+            },
+            "metrics": factory.metrics,
+            "completed_tasks": [
+                {
+                    "task_id": task.task_id,
+                    "output": task.output.value,
+                    "quantity": task.quantity,
+                    "actual_output": task.actual_output,
+                    "energy_consumed": task.energy_consumed,
+                    "completion_time": task.completion_time,
+                }
+                for task in factory.completed_tasks
+            ],
+            "log_entries": factory.log_entries[-400:],
+        }
+        self.readout = build_readout(report)
+        self._story = None
+        self._follow = True
+        self.cursor = None
+        self._show()
 
     def action_move(self, step: int) -> None:
         if not self.board:

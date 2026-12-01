@@ -5,6 +5,7 @@ import asyncio
 from factory_console import build_readout
 from factory_shell import (
     chain_view,
+    chains_from_recipes,
     chapters,
     dependency_chart,
     explain,
@@ -75,7 +76,7 @@ def test_stages_follow_the_process():
     early_board = {stage["id"]: stage for stage in early}
     assert early_board["dig"]["state"] != "done"
     assert "you are here" in process_map(board.values() if False else list(board.values()), "make")
-    assert "silicon_ore" in stock_chart(build_readout(_log()))
+    assert "silicon ore" in stock_chart(build_readout(_log()))
     assert "Make parts" in dependency_chart(list(board.values()))
     chains = chain_view(build_readout(_log()))
     assert "[silicon ore]" in chains
@@ -91,6 +92,12 @@ def test_stages_follow_the_process():
     assert "●" in playhead(0, len(beats))
     assert len(finish_spark(beats)) == len(beats)
     assert chapters(beats)[0][0] == "Power"
+    last = beats[-1]["readout"]
+    assert last["series"]
+    assert stage_board(last)[0]["state"] == "charged"
+    names = [name for name, _steps in chains_from_recipes()]
+    assert "Silicon" in names and "Carbon" in names
+    assert len(names) >= 8
     beats = storyboard(build_readout(_log()))
     assert len(beats) >= 3
     assert beats[0]["readout"]["tasks"] == []
@@ -113,8 +120,7 @@ def test_shell_shows_the_flow(tmp_path):
             await pilot.pause()
             chart = str(app.query_one("#map").render())
             assert "you are here" in chart
-            assert "Dig" in chart
             detail = str(app.query_one("#detail").render())
-            assert "Dig" in detail
+            assert "Make parts" in detail
 
     asyncio.run(launch())
