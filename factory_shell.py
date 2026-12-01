@@ -211,27 +211,50 @@ def readout_at(readout: Dict[str, Any], hour: float, *, final: bool = False) -> 
     return sliced
 
 
+def _tank(amount: float, peak: float) -> str:
+    cells = 10
+    filled = 0 if peak <= 0 else int(round(cells * min(1.0, amount / peak)))
+    return "█" * filled + "░" * (cells - filled)
+
+
 def process_map(board: List[Dict[str, Any]], selected: str) -> str:
     """A one-screen map of the process and where you are standing."""
     titles = []
+    tanks = []
     states = []
     marks = []
+    stocks = []
     for stage in board:
+        total = 0.0
+        for task in stage.get("finished") or []:
+            try:
+                total += float(task.get("actual") or 0)
+            except (TypeError, ValueError):
+                pass
+        stocks.append(total)
         title = stage["title"]
         state = stage["state"]
-        width = max(len(title), len(state))
+        width = max(len(title), len(state), 10)
         titles.append(title.center(width))
         states.append(state.center(width))
-        marks.append(("▲" if stage["id"] == selected else " ").center(width))
-    arrow = "  →  "
-    here = "you are here" if selected else ""
+        tanks.append("HELD")  # replaced below once peak is known
+        marks.append(("▲ you" if stage["id"] == selected else "").center(width))
+    peak = max(stocks) if any(stocks) else 1.0
+    tanks = []
+    for stage, stock in zip(board, stocks):
+        width = max(len(stage["title"]), len(stage["state"]), 10)
+        tanks.append(_tank(stock, peak).ljust(width)[:width].center(width))
+    gap = " → "
     return (
-        arrow.join(titles)
+        "PLANT\n"
+        + gap.join(titles)
         + "\n"
-        + arrow.join(states)
+        + gap.join(tanks)
         + "\n"
-        + arrow.join(marks)
-        + (("\n" + here) if here else "")
+        + gap.join(states)
+        + "\n"
+        + gap.join(marks)
+        + "\nyou are here. buffer level shows how much that stage has finished, scaled to the fullest stage"
     )
 
 
@@ -332,7 +355,7 @@ class ReplicatorShell(App[None]):
 
     CSS = """
     Screen { background: #2b2b2b; color: #d0d0d0; }
-    #map { height: 6; margin: 1 2 0 2; }
+    #map { height: 8; margin: 1 2 0 2; }
     #flow { height: 8; padding: 0 1; }
     #chart { height: 16; margin: 0 2; padding: 1 2; background: #333333; }
     StageCard {

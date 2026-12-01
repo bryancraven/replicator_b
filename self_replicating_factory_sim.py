@@ -1113,6 +1113,8 @@ class TransportJob:
     completion_time: Optional[float] = None
     energy_consumed: float = 0.0
     via_conveyor: bool = False
+    queued_at: Optional[float] = None
+    wait_hours: float = 0.0
 
 class TransportSystem:
     """Ultra-realistic material transport and logistics"""
@@ -1146,6 +1148,7 @@ class TransportSystem:
 
         # Layout distances (simplified grid)
         self.module_locations = self._generate_layout()
+        self._distance_cache: Dict[tuple, float] = {}
 
     def _generate_layout(self):
         """Generate factory layout with module positions"""
@@ -1165,15 +1168,23 @@ class TransportSystem:
         return locations
 
     def calculate_distance(self, from_module: str, to_module: str) -> float:
-        """Calculate distance between modules"""
+        """Calculate distance between modules. Repeated pairs reuse the first result."""
+        key = (from_module, to_module)
+        cached = self._distance_cache.get(key)
+        if cached is not None:
+            return cached
         if from_module not in self.module_locations or to_module not in self.module_locations:
-            return 100  # Default distance
+            self._distance_cache[key] = 100.0
+            return 100.0
 
         x1, y1 = self.module_locations[from_module]
         x2, y2 = self.module_locations[to_module]
 
         # Manhattan distance (following paths)
-        return abs(x2 - x1) + abs(y2 - y1)
+        distance = abs(x2 - x1) + abs(y2 - y1)
+        self._distance_cache[key] = distance
+        self._distance_cache[(to_module, from_module)] = distance
+        return distance
 
     def schedule_transport(self, from_module: str, to_module: str,
                           resource: ResourceType, quantity: float,
@@ -1193,6 +1204,7 @@ class TransportSystem:
             priority=priority,
             distance=distance
         )
+        job.queued_at = getattr(self, "now", 0.0)
 
         heapq.heappush(self.transport_queue, (priority, job_id, job))
         return job
@@ -1235,6 +1247,9 @@ class TransportSystem:
             ):
                 congestion = 1.0 + 0.05 * len(self.active_transports)
                 travel_time = job.distance / self.conveyor_speed / 3600 * congestion  # hours
+                if self.conveyor_utilization > 0.5:
+                    travel_time *= 1.0 + self.conveyor_utilization
+                job.wait_hours = max(0.0, current_time - (job.queued_at if job.queued_at is not None else current_time))
                 job.via_conveyor = True
                 job.start_time = current_time
                 job.completion_time = current_time + travel_time
@@ -1257,6 +1272,7 @@ class TransportSystem:
                     pace = 1.0 if agv["battery_level"] >= 0.5 else 0.5 / max(agv["battery_level"], 0.2)
                     load_time = job.quantity / 1000 * 0.1  # hours
                     travel_time = job.distance / agv["speed_mps"] / 3600 * congestion * pace
+                    job.wait_hours = max(0.0, current_time - (job.queued_at if job.queued_at is not None else current_time))
                     unload_time = load_time
 
                     total_time = load_time + travel_time + unload_time
@@ -1318,6 +1334,8 @@ class TransportSystem:
         previous call supplies the elapsed hours, so a 0.1 h step does not
         add a full 10%.
         """
+        if not self.agv_fleet:
+            return
         previous = getattr(self, "_last_maintain_time", None)
         elapsed = 0.0 if previous is None else max(0.0, current_time - previous)
         self._last_maintain_time = current_time
@@ -1363,6 +1381,7 @@ class WasteStream:
     def add_waste(self, waste_type: ResourceType, quantity: float):
         """Add waste to stream"""
         self.waste_inventory[waste_type] += quantity
+        self._total = None
 
     def process_recycling(self, waste_type: ResourceType, quantity: float) -> float:
         """Process waste for recycling"""
@@ -1374,12 +1393,17 @@ class WasteStream:
 
         recovered = available * recovery_rate
         self.waste_inventory[waste_type] -= available
+        self._total = None
 
         return recovered
 
     def get_total_waste(self) -> float:
-        """Get total waste volume"""
-        return sum(self.waste_inventory.values())
+        """Get total waste volume. The sum is cached until the pile changes."""
+        total = getattr(self, "_total", None)
+        if total is None:
+            total = sum(self.waste_inventory.values())
+            self._total = total
+        return total
 
 # ===============================================================================
 # CONTAMINATION TRACKING
@@ -1579,6 +1603,7 @@ class ModuleState:
     last_product_type: Optional[ResourceType] = None
     software_version: Optional[str] = None
     software_reliability: float = 1.0
+    just_serviced: bool = False
     contamination_level: float = 0.0
     temperature: float = 22.0  # Celsius
 
@@ -1684,8 +1709,16 @@ class StorageSystem:
     }
 
     def get_material_properties(self, resource: ResourceType) -> Tuple[float, float, float]:
-        """Get material properties with defaults"""
-        return self.MATERIAL_PROPERTIES.get(resource, (1.0, 25, 0.5))
+        """Get material properties with defaults. Lookups are cached per resource."""
+        cache = getattr(self, "_prop_cache", None)
+        if cache is None:
+            cache = {}
+            self._prop_cache = cache
+        found = cache.get(resource)
+        if found is None:
+            found = self.MATERIAL_PROPERTIES.get(resource, (1.0, 25, 0.5))
+            cache[resource] = found
+        return found
 
     def can_store(self, resource: ResourceType, quantity: float) -> Tuple[bool, str]:
         """Check if storage is available with reason"""
@@ -1756,7 +1789,11 @@ class Task:
     waste_generated: Dict[ResourceType, float] = field(default_factory=dict)
     energy_consumed: float = 0
     energy_prepaid: float = 0.0
+    energy_shortfall: float = 0.0
     software_reliability: float = 1.0
+    queued_at: Optional[float] = None
+    wait_hours: float = 0.0
+    base_priority: int = 0
 
 # ===============================================================================
 # MAIN FACTORY CLASS - ULTRA REALISTIC
@@ -1916,6 +1953,7 @@ class Factory:
             "modules": [],
             "panel_soiling_days": [],
             "agv_count": [],
+            "average_wait": [],
         }
 
     def _cached_heat(self) -> float:
@@ -2133,6 +2171,8 @@ class Factory:
                 quantity=quantity,
                 recipe=recipe
             )
+            task.base_priority = priority
+            task.queued_at = self.time
 
             # Check for required inputs and create dependency tasks
             for input_resource, input_qty in recipe.inputs.items():
@@ -2182,31 +2222,33 @@ class Factory:
             # Remove from visited set (backtracking)
             _visited.discard(output)
 
+    def _modules_of_type(self, module_type: str):
+        """Modules of one type. Rebuilt only when the module set changes."""
+        if getattr(self, "_module_index_n", -1) != len(self.module_states):
+            groups: Dict[str, List[ModuleState]] = defaultdict(list)
+            for state in self.module_states.values():
+                groups[state.module_type].append(state)
+            self._module_groups = groups
+            self._module_index_n = len(self.module_states)
+        return self._module_groups.get(module_type, ())
+
     def find_available_module(self, module_type: str) -> Optional[str]:
         """Find an available module considering all constraints"""
-        suitable_modules = []
-
-        busy = sum(
-            1 for state in self.module_states.values()
-            if state.module_type == module_type and state.current_task
-        )
+        group = self._modules_of_type(module_type)
+        busy = sum(1 for state in group if state.current_task)
         limit = int(self.config.get("parallel_processing_limit", 10))
         if busy >= limit:
             return None
 
-        for module_id, state in self.module_states.items():
-            if (state.module_type == module_type and
-                not state.is_failed and
-                not state.is_in_maintenance and
-                state.current_task is None):
-                suitable_modules.append((state.current_efficiency, module_id))
-
-        if suitable_modules:
-            # Return most efficient module
-            suitable_modules.sort(reverse=True)
-            return suitable_modules[0][1]
-
-        return None
+        best_id = None
+        best_eff = -1.0
+        for state in group:
+            if state.is_failed or state.is_in_maintenance or state.current_task is not None:
+                continue
+            if state.current_efficiency > best_eff:
+                best_eff = state.current_efficiency
+                best_id = state.module_id
+        return best_id
 
     def calculate_production_parameters(self, task: Task, module_state: ModuleState) -> Optional[Dict]:
         """Calculate ultra-realistic production parameters"""
@@ -2234,6 +2276,8 @@ class Factory:
         # Setup time for product changeover
         if module_state.last_product_type != task.output:
             result["setup_time"] = module_state.spec.setup_time
+        if module_state.just_serviced:
+            result["setup_time"] += module_state.spec.setup_time
 
         # Batch processing constraints
         if self.config.get("enable_batch_processing", True):
@@ -2476,11 +2520,14 @@ class Factory:
         task.start_time = self.time
         task.completion_time = self.time + production_params["total_time"] + production_params["transport_time"]
         task.energy_consumed = production_params["energy_required"]
+        if task.queued_at is not None:
+            task.wait_hours = max(0.0, self.time - task.queued_at)
         task.actual_output = production_params["expected_yield"]
         task.waste_generated = production_params["waste_generated"]
 
         module_state.current_task = task.task_id
         module_state.last_product_type = task.output
+        module_state.just_serviced = False
         module_state.setup_end_time = self.time + task.setup_time
 
         # Consume inputs
@@ -2505,6 +2552,7 @@ class Factory:
             task.energy_prepaid = max(0.0, -withdrawn)
         else:
             task.energy_prepaid = 0.0
+        task.energy_shortfall = max(0.0, production_params["energy_required"] - task.energy_prepaid)
 
         self.active_tasks[task.task_id] = task
         self.log(f"Started task {task.task_id} on {module_id} (ETA: {task.completion_time:.1f}h)")
@@ -2513,6 +2561,8 @@ class Factory:
 
     def update_active_tasks(self):
         """Update active tasks with all systems"""
+        if not self.active_tasks:
+            return
         completed_this_step = []
 
         for task_id, task in list(self.active_tasks.items()):
@@ -2568,6 +2618,9 @@ class Factory:
         self.completed_tasks.append(task)
         self.completed_task_ids.add(task.task_id)
         self.completed_by_output[task.output] += 1
+        room = self.cleanroom_environments.get(task.assigned_module or "")
+        if room is not None:
+            room.particle_count += 100.0
         self.log(f"Completed task {task.task_id}: {task.actual_output:.1f} {task.output.value}")
 
         if str(task.output.value).endswith("_module"):
@@ -2768,7 +2821,9 @@ class Factory:
 
         module_state = self.module_states[module_id]
         if not module_state.is_in_maintenance:
-            maintenance_duration = 8.0  # hours
+            # A repair with no steel spare takes longer.
+            spare = self.storage.current_inventory.get(ResourceType.STEEL, 0.0)
+            maintenance_duration = 8.0 if spare >= 1.0 else 12.0
             module_state.is_in_maintenance = True
             module_state.maintenance_end_time = self.time + maintenance_duration
             self.log(f"Module {module_id} entering maintenance until {module_state.maintenance_end_time:.1f}")
@@ -2788,10 +2843,13 @@ class Factory:
                     else:
                         boost = 1.02
                     module_state.current_efficiency = min(1.0, module_state.current_efficiency * boost)
+                    module_state.just_serviced = True
                     self.log(f"Module {module_id} maintenance completed")
 
     def check_blocked_tasks(self):
         """Re-evaluate blocked tasks with O(1) dependency checking"""
+        if not self.blocked_tasks:
+            return
         unblocked = []
         completed_n = len(self.completed_task_ids)
         made_progress = completed_n != getattr(self, "_completed_at_last_unblock", -1)
@@ -2821,6 +2879,8 @@ class Factory:
 
             if should_retry:
                 task.status = "queued"
+                waited = 0.0 if task.queued_at is None else max(0.0, self.time - task.queued_at)
+                task.priority = max(0, int(task.base_priority - waited // 5))
                 heapq.heappush(self.task_queue, (task.priority, task.task_id, task))
                 unblocked.append(task_id)
 
@@ -2890,9 +2950,23 @@ class Factory:
         self.metrics["modules"].append(len(self.module_states))
         self.metrics["panel_soiling_days"].append(self.energy_system.days_since_cleaning)
         self.metrics["agv_count"].append(len(self.transport_system.agv_fleet))
+        waits = [task.wait_hours for task in self.completed_tasks if task.wait_hours]
+        self.metrics["average_wait"].append(sum(waits) / len(waits) if waits else 0.0)
+
+    def oxidize_stock(self, hours: float) -> None:
+        """Sensitive stock fades a little. Metals and most solids are left alone."""
+        if hours <= 0:
+            return
+        for resource, quantity in list(self.storage.current_inventory.items()):
+            _density, _temp, sensitivity = self.storage.get_material_properties(resource)
+            if sensitivity > 0.5 and quantity > 0:
+                self.storage.current_inventory[resource] = quantity * (1.0 - 0.001 * sensitivity * hours)
 
     def simulate_step(self, duration_hours: float = 0.1):
         """Single ultra-realistic simulation step"""
+        self.transport_system.now = self.time
+        if int(self.time + duration_hours) > int(self.time):
+            self.oxidize_stock(1.0)
 
         # Update energy
         hour_of_day = self.time % 24
@@ -2918,8 +2992,15 @@ class Factory:
                 prepaid_credit_kwh += cover
 
         if self.config.get("enable_thermal_management", True):
-            thermal_load = self.thermal_system.calculate_module_heat(self.module_states)
-            total_consumption += self.thermal_system.calculate_cooling_requirement(thermal_load)
+            thermal_load = self._cached_heat()
+            cooling_kw = self.thermal_system.calculate_cooling_requirement(thermal_load)
+            total_consumption += cooling_kw
+            if cooling_kw > 0:
+                coolant = self.storage.current_inventory.get(ResourceType.COOLANT, 0.0)
+                if coolant > 0:
+                    self.storage.current_inventory[ResourceType.COOLANT] = max(
+                        0.0, coolant - 0.01 * duration_hours
+                    )
 
         # Add transport power
         transport_power = len(self.transport_system.active_transports) * TRANSPORT_POWER_KW_PER_ACTIVE
