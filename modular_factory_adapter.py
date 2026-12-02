@@ -542,6 +542,9 @@ class ModularFactory:
         recipes = getattr(self, "spec_recipes", None)
         if recipes:
             engine.recipes = recipes
+        catalog = getattr(self, "spec_module_specs", None)
+        if catalog:
+            engine.use_module_catalog(catalog)
         self.engine = engine
         return engine
 
@@ -572,6 +575,13 @@ class ModularFactory:
 
             engine.simulate_step(time_step)
             self.time = engine.time
+            energy = self.orchestrator.subsystems.get("energy")
+            if energy is not None:
+                charge = engine.energy_system.battery_charge_kwh
+                capacity = engine.energy_system.battery_capacity_kwh or 1.0
+                energy.metrics["battery_charge"] = charge
+                energy.metrics["battery_percentage"] = charge / capacity
+                energy.metrics["available_energy"] = charge
             self.resources = defaultdict(float)
             for key, quantity in engine.storage.current_inventory.items():
                 name = key.value if hasattr(key, "value") else str(key)
@@ -650,11 +660,24 @@ class ModularFactory:
                     for key, value in data.items()
                 },
             })
-        return {
-            "simulation_time": engine.time if engine is not None else self.time,
+        final_status = {
+            "time": engine.time if engine is not None else self.time,
             "completed_tasks": len(engine.completed_tasks) if engine is not None else 0,
             "active_tasks": len(engine.active_tasks) if engine is not None else 0,
             "blocked_tasks": len(engine.blocked_tasks) if engine is not None else 0,
+        }
+        if engine is not None:
+            final_status["battery_charge_kwh"] = engine.energy_system.battery_charge_kwh
+            final_status["battery_capacity_kwh"] = engine.energy_system.battery_capacity_kwh
+            budget = engine.energy_budget()
+            final_status["idle_kw"] = budget["idle_kw"]
+            final_status["average_solar_kw"] = budget["average_solar_kw"]
+        return {
+            "simulation_time": final_status["time"],
+            "final_status": final_status,
+            "completed_tasks": final_status["completed_tasks"],
+            "active_tasks": final_status["active_tasks"],
+            "blocked_tasks": final_status["blocked_tasks"],
             "final_metrics": self.orchestrator.get_metrics(),
             "final_state": self.orchestrator.get_state(),
             "metrics_history": self.metrics_history,
@@ -676,13 +699,15 @@ class ModularFactory:
 
     def save_state(self, filepath: str):
         """Save current simulation state"""
+        engine = getattr(self, "engine", None)
         state = {
-            "time": self.time,
+            "time": engine.time if engine is not None else self.time,
             "resources": dict(self.resources),
             "modules": self.modules,
             "tasks": self.tasks,
             "subsystem_states": self.orchestrator.get_state(),
-            "config": self.config_manager.base_config
+            "config": self.config_manager.base_config,
+            "engine": engine.checkpoint_payload() if engine is not None and hasattr(engine, "checkpoint_payload") else None,
         }
         with open(filepath, 'w') as f:
             json.dump(state, f, indent=2, default=str)
@@ -697,6 +722,10 @@ class ModularFactory:
         self.modules = state["modules"]
         self.tasks = state["tasks"]
         self.orchestrator.set_state(state["subsystem_states"])
+        engine_state = state.get("engine")
+        if engine_state:
+            engine = self._ensure_engine()
+            engine.load_checkpoint(payload=engine_state)
 
 
 # ===============================================================================

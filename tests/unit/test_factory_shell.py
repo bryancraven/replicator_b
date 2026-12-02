@@ -80,16 +80,17 @@ def test_stages_follow_the_process():
     assert "silicon ore" in stock_chart(build_readout(_log()))
     assert "Make parts" in dependency_chart(list(board.values()))
     chains = chain_view(build_readout(_log()))
-    assert "[silicon ore]" in chains
-    assert "pure silicon" in chains
-    assert "[pure silicon]" not in chains
-    assert "same time" in chains or "at the same time" in chains or "while the others" in chains
+    assert "██ silicon ore" in chains
+    assert "░░ pure silicon" in chains
+    assert "██ pure silicon" not in chains
+    assert "Lanes run together" in chains
+    assert "→" in chains
     beats = storyboard(build_readout(_log()))
     early = beats[0]["readout"]
     final = beats[-1]["readout"]
     ghosted = chain_view(early, final)
-    assert "<silicon ore>" in ghosted
-    assert "[silicon ore]" not in ghosted
+    assert "▒▒ silicon ore" in ghosted
+    assert "██ silicon ore" not in ghosted
     assert "●" in playhead(0, len(beats))
     assert len(finish_spark(beats)) == len(beats)
     assert chapters(beats)[0][0] == "Power"

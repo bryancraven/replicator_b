@@ -1,7 +1,7 @@
 metadata:
   name: "Minimal Viable Self-Replicating Factory"
   version: "1.0.0"
-  description: "Simplified factory with ~50 essential components for faster simulation"
+  description: "Short catalog. The copy target is five module products."
   author: "Factory Simulation Team"
   inputs_closed: true
 
@@ -447,13 +447,14 @@ initial_state:
   resources: {}
   energy:
     solar_panels: 20
-    battery_charge: 200
+    battery_charge: 500
 
 constraints:
-  # Energy parameters
+  # Energy parameters. The pack is 1000 kWh. Charge starts at half, above the 20% reserve.
   initial_solar_capacity_kw: 200
   solar_panel_efficiency: 0.25
   battery_efficiency: 0.98
+  battery_capacity_kwh: 1000
 
   # Processing multipliers
   mining_power_multiplier: 1.0
@@ -541,3 +542,10 @@ profiles:
     enable_maintenance: true
     target_quality_rate: 0.95
     learning_curve_factor: 0.95
+
+target_modules:
+  - MINING_MODULE
+  - REFINING_MODULE
+  - ELECTRONICS_MODULE
+  - ASSEMBLY_MODULE
+  - POWER_MODULE

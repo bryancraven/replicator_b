@@ -60,10 +60,10 @@ def test_below_target_quality_adds_rework_waste():
     task = factory.create_production_task(ResourceType.SILICON_ORE, recipe.output_quantity)
     factory.task_queue.clear()
     params = factory.calculate_production_parameters(task, factory.module_states["mining_001"])
-    quality = params["expected_yield"] / 100.0
+    quality = params["expected_yield"] / task.quantity
     shortfall = max(0.0, 1.0 - quality)
     assert shortfall > 0
-    assert params["waste_generated"].get(ResourceType.PLASTIC, 0) >= 100.0 * shortfall
+    assert params["waste_generated"].get(ResourceType.PLASTIC, 0) >= task.quantity * shortfall
 
 
 def test_parallel_limit_stops_a_second_module():
@@ -180,8 +180,10 @@ def test_busy_module_is_billed_after_prepaid_energy_runs_out():
     factory.transport_system.transport_queue.clear()
     factory.transport_system.active_transports.clear()
     before = factory.energy_system.battery_charge_kwh
+    unpaid = task.energy_shortfall
     factory.simulate_step(0.1)
-    assert factory.energy_system.battery_charge_kwh == before - 5.0
+    assert factory.energy_system.battery_charge_kwh == before - 5.0 - unpaid
+    assert task.energy_shortfall == 0
 
 
 def test_checkpoint_restores_learning_count_and_software(tmp_path):
@@ -220,7 +222,8 @@ def test_new_module_ids_do_not_collide_with_a_spare():
 def test_transport_time_flag_skips_the_wait():
     factory = _factory(enable_transport_time=False)
     factory.energy_system.calculate_solar_generation = lambda *_a, **_k: 0.0
-    factory.energy_system.battery_charge_kwh = 2000
+    factory.energy_system.battery_capacity_kwh = 100000
+    factory.energy_system.battery_charge_kwh = 50000
     factory.storage.current_inventory[ResourceType.IRON_ORE] = 1000
     factory.storage.current_inventory[ResourceType.CARBON_ORE] = 100
     from self_replicating_factory_sim import RECIPES

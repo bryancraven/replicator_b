@@ -1,7 +1,7 @@
 metadata:
   name: "Ultra-Realistic Self-Replicating Factory"
   version: "1.0.0"
-  description: "Complete factory with 250+ components and 16 specialized modules"
+  description: "Spec catalog with its own recipes and 14 equipment types. Replication products are separate from the seed machines."
   author: "Factory Simulation Team"
   recipe_catalog: default_recipes.yaml
   inputs_closed: true
@@ -844,13 +844,14 @@ initial_state:
   resources: {}  # Start with no resources
   energy:
     solar_panels: 10
-    battery_charge: 100
+    battery_charge: 500
 
 constraints:
-  # Energy parameters
+  # Energy parameters. The pack is 1000 kWh. Charge starts at half, above the 20% reserve.
   initial_solar_capacity_kw: 100
   solar_panel_efficiency: 0.22
   battery_efficiency: 0.95
+  battery_capacity_kwh: 1000
 
   # Processing multipliers
   mining_power_multiplier: 1.0

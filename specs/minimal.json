@@ -504,7 +504,7 @@
     "resources": {},
     "energy": {
       "solar_panels": 20,
-      "battery_charge": 200
+      "battery_charge": 500
     }
   },
   "target_modules": [

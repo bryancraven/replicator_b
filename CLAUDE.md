@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is an ultra-realistic self-replicating solar factory simulation with 250+ components, 16 specialized module types, and sophisticated systems for chemical processing, precision manufacturing, material transport, software production, waste management, and environmental control. The simulation reveals that true autonomous replication requires 800-1200 days and 2-3x more resources than simplified models suggest.
+This is a solar factory simulation. The built-in catalog has 138 components and 14 equipment types. Replication means depositing one of each of 16 module products. A run can stop on energy or a missing upstream part before any module is built. The last full test run of this tree passed 232 tests.
 
 **NEW: Fully Modular Architecture** - The system now features a complete modular framework where subsystems can be easily swapped, parallelized, and reconfigured without modifying core code. See README.md "Modular Architecture" section for details.
 
@@ -69,12 +69,12 @@ The spec system is built around several key components:
 
 The simulation comes with these predefined specifications:
 
-- **`specs/default.spec`**: Ultra-realistic factory with 250+ components and 16 specialized modules
+- **`specs/default.spec`**: Spec catalog, separate from the 138 built-in components. It defines its own recipes and 14 equipment types.
   - Complete component hierarchy from raw materials to finished products
   - Realistic chemical processing, electronics manufacturing, and assembly chains
   - Full constraint modeling (energy, thermal, contamination, quality control)
 
-- **`specs/minimal.spec`**: Simplified factory with ~50 essential components
+- **`specs/minimal.spec`**: Short catalog. Its copy targets are five module products.
   - Streamlined for faster simulation and testing
   - Core production chains without complex dependencies
   - Ideal for development and prototyping
@@ -294,20 +294,20 @@ result = factory.run_simulation(max_hours=1000)
 
 ## Traditional Architecture & Key Concepts
 
-### Component Hierarchy (250+ Components)
+### Component Hierarchy (138 built-in components)
 The simulation models manufacturing complexity through:
 - **Raw Materials**: 7 types of ores
 - **Chemical Products**: 10+ acids, solvents, polymers
 - **Refined Materials**: Metals, glass, plastics
 - **Components**: 40+ electronic, 30+ mechanical, 15+ sensors
 - **Software**: PLC programs, firmware, AI models
-- **16 Factory Modules**: Mining, Chemical, CNC, Cleanroom, Transport, etc.
+- **14 equipment types**, and **16 module products** the copy must deposit. Power and control are products. They are not in the seed equipment list.
 
 Each component has realistic recipes with tolerances, contamination requirements, and software dependencies.
 
 ### Core Classes and Data Structures
 
-- **ResourceType (Enum)**: 250+ component types
+- **ResourceType (Enum)**: 138 component types in the built-in catalog
 - **Recipe**: Production requirements with tolerances, cleanroom class, software needs, waste products
 - **Task**: Production job with transport, quality yield, contamination impact
 - **Factory**: Main engine with 15+ subsystems
@@ -500,7 +500,7 @@ The implementation allows complete flexibility while maintaining full backward c
 - **Learning Effects**: Based on exact recipe match, compounds over time
 - **Energy Storage**: Battery acts as buffer for continuous 24-hour operation
 - **Material Buffer**: Small inventories prevent cascading delays
-- **No recycling**: Completed products cannot be broken down
+- **Recycling**: Steel, aluminum, copper wire, glass, wafers, and plastic can be recovered. A finished module is not taken apart.
 - **Log limits**: Keeps last 1000 log entries and 100 completed tasks to manage memory
 
 ## Modular Architecture Implementation Details
@@ -626,7 +626,7 @@ open htmlcov/index.html
 - `tests/unit/` - Unit tests (exceptions, spec loader, modular framework)
 - `tests/integration/` - End-to-end workflow tests
 - `tests/conftest.py` - Shared fixtures (event_bus, minimal_factory_spec, temp_spec_dir)
-- **Current Status**: 79 tests, 71% pass rate, 20% baseline coverage
+- **Current Status**: 232 tests passed on the last full run. Coverage is not claimed here.
 
 **Key Test Fixtures:**
 ```python

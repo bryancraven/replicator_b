@@ -472,7 +472,8 @@ class SpecLoader:
                 min_batch_size=spec_data.min_batch_size,
                 setup_time=spec_data.setup_time,
                 quality_base_rate=spec_data.quality_base_rate,
-                tolerance_capability=spec_data.tolerance_capability
+                tolerance_capability=spec_data.tolerance_capability,
+                cleanroom_capable=_cleanroom_class(spec_data, spec),
             )
 
         return module_specs
@@ -494,14 +495,33 @@ class SpecLoader:
             else:
                 config[key] = value
 
-        # Apply profile if specified
+        # Apply profile if specified. Nested constraints become real settings.
         if profile and profile in spec.profiles:
             profile_data = spec.profiles[profile]
             for key, value in profile_data.items():
-                if key != "description":
+                if key == "description":
+                    continue
+                if key == "constraints" and isinstance(value, dict):
+                    config.update(value)
+                elif key == "subsystem_data" and isinstance(value, dict):
+                    merged = dict(config.get("_profile_subsystem_data") or {})
+                    merged.update(value)
+                    config["_profile_subsystem_data"] = merged
+                else:
                     config[key] = value
 
         return config
+
+
+def _cleanroom_class(spec_data, spec) -> Optional[int]:
+    """A spec boolean means the factory cleanroom class. A number is that class."""
+    capable = getattr(spec_data, "cleanroom_capable", None)
+    if capable is True:
+        constraints = getattr(spec, "constraints", None) or {}
+        return int(constraints.get("cleanroom_class") or 1000)
+    if capable is False or capable is None:
+        return None
+    return int(capable)
 
 
 # ===============================================================================

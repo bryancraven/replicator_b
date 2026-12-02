@@ -24,6 +24,7 @@ CONFIG = {
     "initial_solar_capacity_kw": 100,
     "solar_panel_efficiency": 0.22,
     "battery_efficiency": 0.95,
+    "battery_capacity_kwh": 1000,
 
     # Processing multipliers
     "mining_power_multiplier": 1.0,
@@ -86,6 +87,8 @@ TRANSPORT_PRIORITY_OFFSET = 50
 # Maintenance and cleaning
 WEEKLY_CLEANING_INTERVAL_HOURS = 168
 PANEL_CLEANING_INTERVAL_DAYS = 30
+SOLAR_PANEL_KW = 0.2
+THERMAL_MODULE_COOLING_KW = 2000.0
 AGV_MAINTENANCE_HOURS = 1.0
 
 # Metric collection
@@ -1486,7 +1489,9 @@ class ThermalManagementSystem:
         # Account for building heat gain
         building_area = self.config["factory_area_m2"]
         ambient_factor = 1.0 + 0.02 * max(0.0, self.ambient_temp - 25.0)
-        solar_heat_gain = building_area * 0.1 * ambient_factor  # kW
+        # daylight is 1 at noon and 0 at night. Direct calls leave it at 1.
+        daylight = float(getattr(self, "daylight", 1.0))
+        solar_heat_gain = building_area * 0.1 * ambient_factor * max(0.0, min(1.0, daylight))
 
         total_heat = heat_generation + solar_heat_gain
 
@@ -1794,6 +1799,7 @@ class Task:
     queued_at: Optional[float] = None
     wait_hours: float = 0.0
     base_priority: int = 0
+    claimed: float = 0.0
 
 # ===============================================================================
 # MAIN FACTORY CLASS - ULTRA REALISTIC
@@ -1835,6 +1841,8 @@ class Factory:
         self.task_counter = 0
         self.spec_dict = spec_dict
         self.resource_enum = resource_enum
+        self.module_catalog = dict(MODULE_SPECS)
+        self._initial_state = (spec_dict or {}).get("initial_state") or None
         self.completed_by_output = defaultdict(int)
         self.recipes = None
         # Missing ore means the deposit is not tracked. A set reserve can run out.
@@ -1886,6 +1894,13 @@ class Factory:
 
         # Energy system  
         self.energy_system = EnergySystem(self.config)
+        if self._initial_state:
+            self.apply_initial_state(self._initial_state)
+        budget = self.energy_budget()
+        self.log(
+            f"Energy budget: idle {budget['idle_kw']:.0f} kW, "
+            f"average solar {budget['average_solar_kw']:.0f} kW"
+        )
 
         # Task management
         self.task_queue = []
@@ -1898,18 +1913,77 @@ class Factory:
         self.last_metric_time = 0.0  # Track last metric collection for efficiency
         self.init_metrics()
 
+    def energy_budget(self) -> Dict[str, float]:
+        """Idle draw of modules that are not working, and the clear-day solar average."""
+        idle = 0.0
+        for state in self.module_states.values():
+            if state.current_task or state.is_failed:
+                continue
+            idle += state.get_power_consumption()
+        solar = float(self.energy_system.solar_capacity_kw)
+        temp = float(self.config.get("ambient_temperature", 25))
+        temp_factor = max(0.0, 1.0 - 0.004 * (temp - 25))
+        average = solar * 8.0 / 24.0 * temp_factor
+        return {"idle_kw": idle, "average_solar_kw": average}
+
+    def use_module_catalog(self, catalog: Dict) -> None:
+        """Replace module capabilities and rebuild the seed set from that catalog."""
+        self.module_catalog = dict(catalog)
+        self.module_states.clear()
+        self.cleanroom_environments.clear()
+        self._module_index_n = -1
+        self.initialize_modules()
+        if self._initial_state:
+            self.apply_initial_state(self._initial_state)
+
+    def apply_initial_state(self, initial: Dict) -> None:
+        """Honor a spec's starting modules, battery charge, and inventory."""
+        modules = initial.get("modules") or {}
+        if modules:
+            self.module_states.clear()
+            self.cleanroom_environments.clear()
+            self._module_index_n = -1
+            for module_type, count in modules.items():
+                spec = self.module_catalog.get(module_type)
+                for index in range(max(0, int(count))):
+                    module_id = f"{module_type}_{index + 1:03d}"
+                    self.module_states[module_id] = ModuleState(
+                        module_id=module_id,
+                        module_type=module_type,
+                        spec=spec,
+                    )
+                    if spec and spec.cleanroom_capable:
+                        self.cleanroom_environments[module_id] = CleanRoomEnvironment(
+                            spec.cleanroom_capable
+                        )
+        energy = initial.get("energy") or {}
+        if energy.get("battery_charge") is not None:
+            self.energy_system.battery_charge_kwh = float(energy["battery_charge"])
+        if energy.get("solar_panels") is not None and not getattr(self, "_panels_applied", False):
+            self.energy_system.solar_capacity_kw += float(energy["solar_panels"]) * SOLAR_PANEL_KW
+            self._panels_applied = True
+        enum = self.resource_enum
+        for name, quantity in (initial.get("resources") or {}).items():
+            resource = getattr(enum, name, None) if enum is not None else getattr(ResourceType, name, None)
+            if resource is None:
+                continue
+            self.storage.current_inventory[resource] = float(quantity)
+
     def initialize_modules(self):
         """Initialize all module types with ultra-realistic states"""
         # All module types we need for ultra-realistic factory
-        module_types = ["mining", "refining", "chemical", "electronics", 
+        module_types = ["mining", "refining", "chemical", "electronics",
                        "mechanical", "cnc", "laser", "cleanroom",
                        "assembly", "software", "transport", "recycling",
                        "testing", "thermal"]
+        for name in self.module_catalog:
+            if name not in module_types:
+                module_types.append(name)
 
         for module_type in module_types:
             module_id = f"{module_type}_001"
-            if module_type in MODULE_SPECS:
-                spec = MODULE_SPECS[module_type]
+            spec = self.module_catalog.get(module_type)
+            if spec is not None:
                 self.module_states[module_id] = ModuleState(
                     module_id=module_id,
                     module_type=module_type,
@@ -1922,7 +1996,12 @@ class Factory:
                         spec.cleanroom_capable
                     )
             else:
-                # Fallback for any missing specs
+                if module_type not in self.module_catalog and module_type not in (
+                    "mining", "refining", "chemical", "electronics", "mechanical",
+                    "cnc", "laser", "cleanroom", "assembly", "software", "transport",
+                    "recycling", "testing", "thermal",
+                ):
+                    continue
                 self.module_states[module_id] = ModuleState(
                     module_id=module_id,
                     module_type=module_type,
@@ -1961,6 +2040,16 @@ class Factory:
             self._heat_cache_time = self.time
             self._heat_cache_value = self.thermal_system.calculate_module_heat(self.module_states)
         return self._heat_cache_value
+
+    def _block(self, task: Task, status: str, message: str) -> bool:
+        """Remember a block. The same reason is logged once, not every step."""
+        previous = self.blocked_tasks.get(task.task_id)
+        already = previous is not None and previous.status == status
+        task.status = status
+        self.blocked_tasks[task.task_id] = task
+        if not already:
+            self.log(message)
+        return False
 
     def log(self, message: str, level: str = "INFO"):
         """Enhanced logging"""
@@ -2090,14 +2179,40 @@ class Factory:
         }
         return all(task.status not in waiting_on_time for task in self.blocked_tasks.values())
 
+    def _open_tasks(self) -> List[Task]:
+        found = list(self.active_tasks.values()) + list(self.blocked_tasks.values())
+        found.extend(item[2] for item in self.task_queue)
+        return found
+
     def _find_open_task(self, output: ResourceType, quantity: float) -> Optional[Task]:
         """Return an in-flight task that already covers this quantity."""
-        open_tasks = list(self.active_tasks.values()) + list(self.blocked_tasks.values())
-        open_tasks.extend(item[2] for item in self.task_queue)
-        for existing in open_tasks:
+        for existing in self._open_tasks():
             if existing.output == output and existing.quantity + 1e-9 >= quantity:
                 return existing
         return None
+
+    def _cover_open_task(self, output: ResourceType, quantity: float) -> tuple:
+        """Claim what one open task can still spare. Return that task and the uncovered remainder."""
+        best = None
+        best_free = 0.0
+        for existing in self._open_tasks():
+            if existing.output != output:
+                continue
+            free = existing.quantity - float(getattr(existing, "claimed", 0.0) or 0.0)
+            if free > best_free:
+                best = existing
+                best_free = free
+        if best is None or best_free <= 1e-9:
+            return None, quantity
+        take = min(best_free, quantity)
+        best.claimed = float(getattr(best, "claimed", 0.0) or 0.0) + take
+        return best, max(0.0, quantity - take)
+
+    def _software_is_ready(self, software_type: ResourceType) -> bool:
+        """A developed package is stored as '{name}_v1.0', not as the bare resource."""
+        prefix = f"{software_type.value}_v"
+        library = self.software_system.software_library
+        return any(str(key).startswith(prefix) for key in library)
 
     def _inputs_delivered(self, task: Task) -> bool:
         if not task.recipe.inputs:
@@ -2186,15 +2301,15 @@ class Factory:
                         available += recovered
 
                 if available < required:
-                    existing = self._find_open_task(input_resource, (required - available) * 1.1)
+                    need = (required - available) * 1.1
+                    existing, uncovered = self._cover_open_task(input_resource, need)
                     if existing is not None:
                         task.dependencies.add(existing.task_id)
+                    if uncovered <= 1e-6:
                         continue
-                    deficit = required - available
-                    # Create dependency task with buffer (pass visited set for cycle detection)
                     dep_task = self.create_production_task(
                         input_resource,
-                        deficit * 1.1,
+                        uncovered,
                         priority + 1,
                         _visited=_visited.copy()  # Pass copy to allow backtracking
                     )
@@ -2203,16 +2318,19 @@ class Factory:
 
             # Check if software is required
             if self.config.get("enable_software_production", True) and recipe.software_required:
-                if recipe.software_required not in self.software_system.software_library:
-                    # Need to produce software first (pass visited set for cycle detection)
-                    sw_task = self.create_production_task(
-                        recipe.software_required,
-                        1,
-                        priority + 2,
-                        _visited=_visited.copy()  # Pass copy to allow backtracking
-                    )
-                    if sw_task:
-                        task.dependencies.add(sw_task.task_id)
+                if not self._software_is_ready(recipe.software_required):
+                    existing = self._find_open_task(recipe.software_required, 1)
+                    if existing is not None:
+                        task.dependencies.add(existing.task_id)
+                    else:
+                        sw_task = self.create_production_task(
+                            recipe.software_required,
+                            1,
+                            priority + 2,
+                            _visited=_visited.copy()
+                        )
+                        if sw_task:
+                            task.dependencies.add(sw_task.task_id)
 
             heapq.heappush(self.task_queue, (task.priority, task.task_id, task))
             self.log(f"Created task {task_id} for {quantity} {output.value}")
@@ -2269,6 +2387,7 @@ class Factory:
             )
             result["total_time"] = result["process_time"]
             result["energy_required"] = task.recipe.energy_kwh * task.quantity / task.recipe.output_quantity
+            result["equipment_kwh"] = result["energy_required"]
             result["expected_yield"] = task.quantity * self._ore_grade_factor(task)
             self._add_recipe_waste(task, result)
             return result
@@ -2293,7 +2412,13 @@ class Factory:
         if effective_throughput <= 0:
             return None
 
-        result["process_time"] = self._apply_learning(task, batch_size / effective_throughput)
+        # One pass is at most max_batch. A larger order repeats that pass.
+        # The recipe names a duration, and the machine cannot beat its throughput.
+        timed_units = task.quantity if task.quantity > batch_size else batch_size
+        output_qty = task.recipe.output_quantity or 1
+        recipe_time = task.recipe.time_hours * task.quantity / output_qty
+        throughput_time = timed_units / effective_throughput
+        result["process_time"] = self._apply_learning(task, max(recipe_time, throughput_time))
 
         # Apply tolerance constraints if applicable
         if task.recipe.tolerance_um and module_state.spec.tolerance_capability:
@@ -2320,7 +2445,7 @@ class Factory:
                 return None  # No cleanroom available
 
         if not self.config.get("enable_quality_control", True):
-            result["expected_yield"] = batch_size * self._ore_grade_factor(task)
+            result["expected_yield"] = min(float(batch_size), float(task.quantity)) * self._ore_grade_factor(task)
             setup_energy = module_state.spec.power_consumption_idle * result["setup_time"]
             process_energy = module_state.spec.power_consumption_active * result["process_time"]
             if task.recipe.required_module == "mining":
@@ -2356,16 +2481,21 @@ class Factory:
         quality_rate *= self._waste_yield_factor()
         quality_rate *= self._ore_grade_factor(task)
 
-        result["expected_yield"] = batch_size * quality_rate
+        # A minimum batch does not mint extra product. A larger order is the whole order.
+        if task.quantity > batch_size:
+            basis = float(task.quantity)
+        else:
+            basis = min(float(batch_size), float(task.quantity))
+        result["expected_yield"] = basis * quality_rate
         self._add_recipe_waste(task, result)
 
         target = float(self.config.get("target_quality_rate", 0.95))
         shortfall = max(0.0, target - quality_rate)
         plastic_waste = result["waste_generated"].get(ResourceType.PLASTIC, 0.0)
         if shortfall > 0:
-            plastic_waste += batch_size * shortfall
+            plastic_waste += basis * shortfall
 
-        waste_amount = batch_size * (1 - quality_rate)
+        waste_amount = basis * (1 - quality_rate)
         if waste_amount > 0:
             if task.output in (ResourceType.STEEL, ResourceType.ALUMINUM_SHEET):
                 result["waste_generated"][task.output] = (
@@ -2376,12 +2506,13 @@ class Factory:
         if plastic_waste:
             result["waste_generated"][ResourceType.PLASTIC] = plastic_waste
 
-        # Energy calculation
+        # Energy calculation. The machine must be payable now. Recipe energy above that is collected later.
         setup_energy = module_state.spec.power_consumption_idle * result["setup_time"]
         process_energy = module_state.spec.power_consumption_active * result["process_time"]
         if task.recipe.required_module == "mining":
             process_energy *= self.config.get("mining_power_multiplier", 1.0)
-        result["energy_required"] = self._bill_energy(task, setup_energy + process_energy)
+        result["equipment_kwh"] = setup_energy + process_energy
+        result["energy_required"] = self._bill_energy(task, result["equipment_kwh"])
 
         result["total_time"] = result["setup_time"] + result["process_time"]
 
@@ -2428,10 +2559,11 @@ class Factory:
         module_id = self.find_available_module(required_module)
 
         if not module_id:
-            task.status = "blocked_module"
-            self.blocked_tasks[task.task_id] = task
-            self.log(f"Task {task.task_id} blocked - no {required_module} available")
-            return False
+            return self._block(
+                task,
+                "blocked_module",
+                f"Task {task.task_id} blocked - no {required_module} available",
+            )
 
         module_state = self.module_states[module_id]
 
@@ -2445,33 +2577,42 @@ class Factory:
         if self.config.get("enable_thermal_management", True):
             projected_heat = self.thermal_system.calculate_module_heat(self.module_states)
             if not self.thermal_system.check_thermal_constraints(projected_heat):
-                task.status = "blocked_thermal"
-                self.blocked_tasks[task.task_id] = task
-                self.log(f"Task {task.task_id} blocked - thermal constraints exceeded")
-                return False
+                return self._block(
+                    task,
+                    "blocked_thermal",
+                    f"Task {task.task_id} blocked - thermal constraints exceeded",
+                )
 
-        # Check energy availability
-        energy_available = (
-            self.energy_system.battery_charge_kwh +
-            self.energy_system.calculate_solar_generation(
-                self.time % 24,
-                int(self.time / 24)
-            ) * production_params["total_time"]
+        # Usable charge sits above the reserve. The reserve itself cannot start work.
+        solar_kw = self.energy_system.calculate_solar_generation(
+            self.time % 24,
+            int(self.time / 24),
         )
+        window = max(float(production_params["total_time"]), 0.1)
+        health = self.energy_system.get_battery_health()
+        capacity = self.energy_system.battery_capacity_kwh
+        usable = max(
+            0.0,
+            (self.energy_system.battery_charge_kwh - capacity * 0.2) * health,
+        )
+        energy_available = usable + max(0.0, solar_kw) * window
 
-        if energy_available < production_params["energy_required"]:
-            task.status = "blocked_energy"
-            self.blocked_tasks[task.task_id] = task
-            self.log(f"Task {task.task_id} blocked - insufficient energy")
-            return False
+        must_cover = float(production_params.get("equipment_kwh", production_params["energy_required"]))
+        if energy_available < must_cover:
+            return self._block(
+                task,
+                "blocked_energy",
+                f"Task {task.task_id} blocked - insufficient energy",
+            )
 
         if not task.recipe.inputs:
             reserve = self.ore_reserves.get(task.output)
             if reserve is not None and reserve + 1e-9 < task.quantity:
-                task.status = "blocked_resources"
-                self.blocked_tasks[task.task_id] = task
-                self.log(f"Task {task.task_id} blocked - ore deposit exhausted")
-                return False
+                return self._block(
+                    task,
+                    "blocked_resources",
+                    f"Task {task.task_id} blocked - ore deposit exhausted",
+                )
 
         if (
             self.config.get("enable_transport_time", True)
@@ -2507,10 +2648,27 @@ class Factory:
             available = self.storage.current_inventory.get(input_resource, 0)
 
             if available < required:
-                task.status = "blocked_resources"
-                self.blocked_tasks[task.task_id] = task
-                self.log(f"Task {task.task_id} blocked - needs {required} {input_resource.value}")
-                return False
+                if self._recipe_for(input_resource) is not None:
+                    existing, uncovered = self._cover_open_task(input_resource, required - available)
+                    if existing is not None:
+                        task.dependencies.add(existing.task_id)
+                    if uncovered > 1e-6:
+                        dep = self.create_production_task(
+                            input_resource, uncovered, task.base_priority + 1
+                        )
+                        if dep is not None:
+                            task.dependencies.add(dep.task_id)
+                    if task.dependencies:
+                        return self._block(
+                            task,
+                            "blocked_dependencies",
+                            f"Task {task.task_id} blocked - waiting on {input_resource.value}",
+                        )
+                return self._block(
+                    task,
+                    "blocked_resources",
+                    f"Task {task.task_id} blocked - needs {required} {input_resource.value}",
+                )
 
         # All checks passed - start production
         task.status = "active"
@@ -2637,7 +2795,7 @@ class Factory:
             while new_module_id in self.module_states:
                 next_number += 1
                 new_module_id = f"{module_type}_{next_number:03d}"
-            spec = MODULE_SPECS.get(module_type)
+            spec = self.module_catalog.get(module_type)
             self.module_states[new_module_id] = ModuleState(
                 module_id=new_module_id,
                 module_type=module_type,
@@ -2648,7 +2806,7 @@ class Factory:
             self.log(f"New module created: {new_module_id}")
 
         if task.output == ResourceType.SOLAR_PANEL:
-            self.energy_system.solar_capacity_kw += float(task.actual_output) * 0.2
+            self.energy_system.solar_capacity_kw += float(task.actual_output) * SOLAR_PANEL_KW
         elif task.output == ResourceType.POWER_MODULE:
             added = float(task.actual_output)
             self.energy_system.solar_capacity_kw += 50.0 * added
@@ -2656,6 +2814,10 @@ class Factory:
             self.energy_system.battery_charge_kwh += 50.0 * added
         elif task.output == ResourceType.TRANSPORT_MODULE:
             self._add_agv()
+        elif task.output == ResourceType.THERMAL_MODULE:
+            self.thermal_system.cooling_capacity += (
+                THERMAL_MODULE_COOLING_KW * float(task.actual_output)
+            )
 
         if self.config.get("enable_software_production", True) and task.output in (
             ResourceType.PLC_PROGRAM, ResourceType.ROBOT_FIRMWARE,
@@ -2681,7 +2843,7 @@ class Factory:
         ]
         if healthy:
             return
-        spec = MODULE_SPECS.get(module_type)
+        spec = self.module_catalog.get(module_type)
         new_id = f"{module_type}_spare"
         self.module_states[new_id] = ModuleState(
             module_id=new_id,
@@ -2690,8 +2852,52 @@ class Factory:
         )
         self.log(f"Spare module created: {new_id}")
 
-    def save_checkpoint(self, path: str) -> None:
-        """Write a JSON snapshot the same Factory can load."""
+    def _task_payload(self, task: Task) -> Dict[str, Any]:
+        return {
+            "task_id": task.task_id,
+            "priority": task.priority,
+            "output": task.output.value,
+            "quantity": task.quantity,
+            "status": task.status,
+            "dependencies": sorted(task.dependencies),
+            "claimed": task.claimed,
+            "energy_prepaid": task.energy_prepaid,
+            "energy_shortfall": task.energy_shortfall,
+            "assigned_module": task.assigned_module,
+            "completion_time": task.completion_time,
+            "start_time": task.start_time,
+            "actual_output": task.actual_output,
+            "base_priority": task.base_priority,
+            "queued_at": task.queued_at,
+        }
+
+    def _task_from_payload(self, saved: Dict[str, Any]) -> Optional[Task]:
+        output = ResourceType(saved["output"])
+        recipe = self._recipe_for(output)
+        if recipe is None:
+            return None
+        task = Task(
+            task_id=saved["task_id"],
+            priority=int(saved.get("priority") or 0),
+            output=output,
+            quantity=float(saved.get("quantity") or 0),
+            recipe=recipe,
+        )
+        task.status = str(saved.get("status") or "queued")
+        task.dependencies = set(saved.get("dependencies") or [])
+        task.claimed = float(saved.get("claimed") or 0)
+        task.energy_prepaid = float(saved.get("energy_prepaid") or 0)
+        task.energy_shortfall = float(saved.get("energy_shortfall") or 0)
+        task.assigned_module = saved.get("assigned_module")
+        task.completion_time = float(saved.get("completion_time") or 0)
+        task.start_time = saved.get("start_time")
+        task.actual_output = float(saved.get("actual_output") or 0)
+        task.base_priority = int(saved.get("base_priority") or task.priority)
+        task.queued_at = saved.get("queued_at")
+        return task
+
+    def checkpoint_payload(self) -> Dict[str, Any]:
+        """JSON-ready production state, including the task queues."""
         payload = {
             "time": self.time,
             "battery_charge_kwh": self.energy_system.battery_charge_kwh,
@@ -2722,6 +2928,11 @@ class Factory:
             "ore_grade": {key.value: value for key, value in self.ore_grade.items()},
             "panel_age_days": self.energy_system.panel_age_days,
             "days_since_cleaning": self.energy_system.days_since_cleaning,
+            "task_queue": [self._task_payload(item[2]) for item in self.task_queue],
+            "active_tasks": [self._task_payload(task) for task in self.active_tasks.values()],
+            "blocked_tasks": [self._task_payload(task) for task in self.blocked_tasks.values()],
+            "task_counter": self.task_counter,
+            "cooling_capacity_kw": self.thermal_system.cooling_capacity,
             "agvs": {
                 agv_id: {
                     "status": agv["status"],
@@ -2731,13 +2942,18 @@ class Factory:
                 for agv_id, agv in self.transport_system.agv_fleet.items()
             },
         }
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
+        return payload
 
-    def load_checkpoint(self, path: str) -> None:
-        """Restore time, energy, storage, module flags, and completed ids."""
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
+    def save_checkpoint(self, path: str) -> None:
+        """Write a JSON snapshot the same Factory can load."""
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(self.checkpoint_payload(), handle)
+
+    def load_checkpoint(self, path: str = "", payload: Optional[Dict[str, Any]] = None) -> None:
+        """Restore time, energy, storage, module flags, tasks, and completed ids."""
+        if payload is None:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
         self.time = float(payload["time"])
         self.energy_system.battery_charge_kwh = float(payload["battery_charge_kwh"])
         self.energy_system.solar_capacity_kw = float(payload["solar_capacity_kw"])
@@ -2750,7 +2966,7 @@ class Factory:
                 state = ModuleState(
                     module_id=module_id,
                     module_type=saved["module_type"],
-                    spec=MODULE_SPECS.get(saved["module_type"]),
+                    spec=self.module_catalog.get(saved["module_type"]),
                 )
                 self.module_states[module_id] = state
             state.is_failed = bool(saved["is_failed"])
@@ -2785,6 +3001,26 @@ class Factory:
             self.energy_system.panel_age_days = float(payload["panel_age_days"])
         if "days_since_cleaning" in payload:
             self.energy_system.days_since_cleaning = float(payload["days_since_cleaning"])
+        if "cooling_capacity_kw" in payload:
+            self.thermal_system.cooling_capacity = float(payload["cooling_capacity_kw"])
+        if "task_counter" in payload:
+            self.task_counter = int(payload["task_counter"])
+        if "task_queue" in payload:
+            self.task_queue = []
+            self.active_tasks = {}
+            self.blocked_tasks = {}
+            for saved in payload.get("task_queue") or []:
+                task = self._task_from_payload(saved)
+                if task is not None:
+                    heapq.heappush(self.task_queue, (task.priority, task.task_id, task))
+            for saved in payload.get("active_tasks") or []:
+                task = self._task_from_payload(saved)
+                if task is not None:
+                    self.active_tasks[task.task_id] = task
+            for saved in payload.get("blocked_tasks") or []:
+                task = self._task_from_payload(saved)
+                if task is not None:
+                    self.blocked_tasks[task.task_id] = task
         for agv_id, saved in payload.get("agvs", {}).items():
             agv = self.transport_system.agv_fleet.get(agv_id)
             if agv is None:
@@ -2953,6 +3189,18 @@ class Factory:
         waits = [task.wait_hours for task in self.completed_tasks if task.wait_hours]
         self.metrics["average_wait"].append(sum(waits) / len(waits) if waits else 0.0)
 
+    def _collect_energy_shortfall(self, duration_hours: float) -> None:
+        """Pay recipe energy that could not be paid when the task started."""
+        for task in list(self.active_tasks.values()):
+            if task.energy_shortfall <= 0:
+                continue
+            payable = min(task.energy_shortfall, self.energy_system.max_discharge_now())
+            if payable <= 0:
+                continue
+            withdrawn = self.energy_system.update_battery(-payable, duration_hours)
+            paid = max(0.0, -withdrawn)
+            task.energy_shortfall = max(0.0, task.energy_shortfall - paid)
+
     def oxidize_stock(self, hours: float) -> None:
         """Sensitive stock fades a little. Metals and most solids are left alone."""
         if hours <= 0:
@@ -2993,6 +3241,11 @@ class Factory:
 
         if self.config.get("enable_thermal_management", True):
             thermal_load = self._cached_heat()
+            hour = self.time % 24
+            if 6 <= hour <= 18:
+                self.thermal_system.daylight = max(0.0, math.sin(math.pi * (hour - 6) / 12))
+            else:
+                self.thermal_system.daylight = 0.0
             cooling_kw = self.thermal_system.calculate_cooling_requirement(thermal_load)
             total_consumption += cooling_kw
             if cooling_kw > 0:
@@ -3008,6 +3261,7 @@ class Factory:
 
         net_energy = (solar_generation - total_consumption) * duration_hours + prepaid_credit_kwh
         self.energy_system.update_battery(net_energy, duration_hours)
+        self._collect_energy_shortfall(duration_hours)
         self._update_module_temperatures()
 
         # Update transport system
@@ -3189,8 +3443,14 @@ class Factory:
                         1 for m in self.module_states.values()
                         if m.module_type == module_type and not m.is_failed
                     )
-                    for module_type in MODULE_SPECS.keys()
+                    for module_type in set(self.module_catalog) | {
+                        m.module_type for m in self.module_states.values()
+                    }
                 },
+                "battery_charge_kwh": self.energy_system.battery_charge_kwh,
+                "battery_capacity_kwh": self.energy_system.battery_capacity_kwh,
+                "idle_kw": self.energy_budget()["idle_kw"],
+                "average_solar_kw": self.energy_budget()["average_solar_kw"],
                 "waste_total": self.waste_stream.get_total_waste(),
                 "material_efficiency": material_efficiency,
                 "transport_completed": len(self.transport_system.completed_transports),
@@ -3226,7 +3486,7 @@ class EnergySystem:
         self.config = config
         self.solar_capacity_kw = config["initial_solar_capacity_kw"]
         self.panel_efficiency = config["solar_panel_efficiency"]
-        self.battery_capacity_kwh = 1000
+        self.battery_capacity_kwh = float(config.get("battery_capacity_kwh", 1000) or 1000)
         self.battery_charge_kwh = self.battery_capacity_kwh * 0.5
         self.battery_cycles = 0
         self.panel_age_days = 0
@@ -3240,7 +3500,7 @@ class EnergySystem:
             base = self.solar_capacity_kw * 8 / 24
             temp = self.config.get("ambient_temperature", 25)
             temp_factor = 1.0 - 0.004 * (temp - 25)
-            return max(0.0, base * temp_factor)
+            return max(0.0, base * temp_factor * self._panel_factor())
 
         # Solar angle calculation
         hour_angle = 15 * (hour_of_day - 12)
@@ -3258,6 +3518,17 @@ class EnergySystem:
             base_irradiance = 0
         else:
             base_irradiance = 1000 * math.cos(zenith_rad)
+
+        # One weather draw per simulated hour. Washing or a new hour draws again.
+        cache_key = (
+            int(hour_of_day),
+            int(day_of_year),
+            round(float(self.days_since_cleaning), 3),
+            round(float(self.solar_capacity_kw), 3),
+            round(self._panel_factor(), 4),
+        )
+        if getattr(self, "_solar_key", None) == cache_key:
+            return self._solar_value
 
         # Weather factor
         weather_factor = 1.0 - self.average_cloud_cover * random.gauss(1.0, 0.2)
@@ -3283,7 +3554,19 @@ class EnergySystem:
             temp_factor
         )
 
-        return max(0, actual_generation)
+        generated = max(0, actual_generation * self._panel_factor())
+        self._solar_key = cache_key
+        self._solar_value = generated
+        return generated
+
+    def _panel_factor(self) -> float:
+        """0.22 is the rated efficiency. Other settings scale generation around that."""
+        rated = 0.22
+        try:
+            actual = float(self.config.get("solar_panel_efficiency", rated) or rated)
+        except (TypeError, ValueError):
+            actual = rated
+        return actual / rated if rated else 1.0
 
     def wash_panels(self) -> None:
         """Clear dust. Generation uses days_since_cleaning while weather is on."""
@@ -3388,7 +3671,8 @@ def main():
             spec_dict = {
                 'subsystem_data': spec.subsystem_data,
                 'resources': spec.resources,
-                'target_modules': spec.target_modules
+                'target_modules': spec.target_modules,
+                'initial_state': spec.initial_state,
             }
 
             # Update global references
@@ -3434,6 +3718,8 @@ def main():
     else:
         # Use traditional Factory
         factory = Factory(config, spec_dict=spec_dict, resource_enum=resource_enum_for_factory)
+        if args.spec:
+            factory.recipes = recipes
         results = factory.run_simulation(max_hours=args.max_hours)
 
     # Save results

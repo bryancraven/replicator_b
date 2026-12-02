@@ -1,6 +1,6 @@
 # Self-Replicating Solar Factory Simulation
 
-A detailed simulation modeling a complete self-replicating factory with 250+ components, 16 specialized module types, and a **fully modular architecture** for extensibility and experimentation.
+A simulation of a solar factory that tries to build another copy of itself. The built-in catalog has 138 components and 14 equipment types. Replication means depositing one of each of 16 module products. The modular path can swap subsystems without editing the engine.
 
 ![Factory System Overview](factory_system_diagram.png)
 
@@ -13,8 +13,8 @@ The detailed model reveals that autonomous replication requires approximately 2-
 ## ✨ Key Features
 
 ### Core Functionality
-- **250+ Components**: From raw ores to microprocessors
-- **16 Specialized Modules**: Mining, chemical, CNC, cleanroom, transport, etc.
+- **138 components**: From raw ores to microprocessors in the built-in catalog
+- **14 equipment types** and **16 module products**: Mining, chemical, CNC, cleanroom, transport, and the rest of the copy
 - **Spec System**: Define complete factories in external configuration files
 - **Modular Architecture**: Swappable subsystems, parallel execution, event-driven
 - **Comprehensive Systems**: Thermal management, contamination control, AGV routing
@@ -81,7 +81,7 @@ The behavior the tests lock in is written up in `docs/replication-assessment-and
 
 The app is a local full-screen shell, the same kind of program as a terminal assistant. It reads the log. It does not open a browser page.
 
-The top row is the plant: **Power → Dig → Refine → Make parts → Build copy**. Under it, the parallel chains are drawn out. Silicon, iron, copper, aluminum, lithium, magnets, carbon, and software can run at the same time. Inside one chain, each box waits on the box to its left. Brackets mean that step has finished. Angle brackets are a ghost of a step this run will reach later. A bar under the chains is the playhead, and the sparkline behind it is the whole run. `-` and `=` change playback speed. `n` jumps to the next stage. The chains meet when a module for the copy is built. Left and right move along the top row. `[` and `]` step one beat. Space plays the saved run from the start. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
+The top row is the plant: **Power → Dig → Refine → Make parts → Build copy**. The copper border is the chapter you are reading. Under it, one line says whether the copy closed, and names the first unfinished step and its chain. Battery, finished work, and blocked tasks are three traces, drawn across the hours where those traces still move. The chains under the traces run at the same time. A step waits on the step to its left. A copper block is done. A red block is the open step, and that is the one "you are here". Dimmer blocks finish later when you play the run. `-` and `=` change playback speed. `n` jumps to the next chapter. Left and right move along the top row. `[` and `]` step one beat. Space plays the saved run from the start. `s` steps the live factory into this same log. `r` reloads the log. `q` quits. The Mac app opens this in a large Terminal window.
 
 ```bash
 python3 factory_shell.py
@@ -122,7 +122,7 @@ The first time macOS may say it cannot verify the app. Right-click **Replicator 
 
 ### Spec-Based Configuration (NEW)
 ```bash
-# Default simulation (ultra-realistic with 250+ components)
+# Default simulation (138 built-in components)
 python3 self_replicating_factory_sim.py
 
 # Minimal spec for faster testing (~40 components)
@@ -202,7 +202,7 @@ result = factory.run_simulation(max_hours=1000)
 - `spec_loader.py` - Dynamic spec loading and validation system
 - `factory_builder.py` - Creates complete factories from spec files (NEW)
 - `specs/` - Factory specification files
-  - `default.spec` - Ultra-realistic factory with 250+ components
+  - `default.spec` - Spec catalog with its own recipes and 14 equipment types
   - `default_recipes.yaml` - Complete recipe chains
   - `minimal.json` - Simplified ~40 component factory
 
@@ -257,7 +257,7 @@ result = factory.run_simulation(max_hours=2000)
 - **No-Code Factory Creation**: Create complete modular factories without writing Python code
 
 ### Available Specs
-- **`specs/default.spec`**: Ultra-realistic factory with 250+ components and 16 modules
+- **`specs/default.spec`**: Spec catalog with its own recipes and 14 equipment types
 - **`specs/minimal.json`**: Simplified factory with ~40 components for faster simulation
 
 ### Command-Line Arguments
@@ -435,7 +435,7 @@ factory.set_update_strategy(UpdateStrategy.PRIORITY)
 15. **Power Module** - Solar and battery systems
 16. **Control Module** - SCADA and automation
 
-### 250+ Components Including
+### Components Including
 - **Chemical Products**: Acids, solvents, polymers, electrolytes
 - **Precision Parts**: Ball screws, linear guides, precision bearings
 - **Electronics**: 40+ types from transistors to microprocessors
@@ -497,7 +497,7 @@ CONFIG = {
 
 ### Testing Infrastructure
 
-The codebase includes a comprehensive pytest-based testing suite with 79 tests covering core functionality:
+The codebase includes a pytest suite. The last full run passed 232 tests:
 
 ```bash
 # Run all tests
@@ -520,7 +520,7 @@ open htmlcov/index.html
 - `tests/unit/` - Unit tests for individual components (exceptions, spec loader, modular framework)
 - `tests/integration/` - End-to-end workflow tests
 - `tests/conftest.py` - Shared fixtures (EventBus, FactorySpec, temp directories)
-- **Current Status**: 79 tests, 71% pass rate, 20% baseline code coverage
+- **Current Status**: 224 tests passed on the last full run of this tree. Coverage is not claimed here.
 
 **Available Test Fixtures:**
 ```python
@@ -848,7 +848,7 @@ if stats['hit_rate'] < 0.5:
 ## 📊 Key Results
 
 ### Performance Metrics
-- **Replication Time**: 800-1200 days
+- **Replication**: done when each requested module product has been stored. The shell names the first step still open. A run can stop on energy before any module is built.
 - **Factory Mass**: 200-300 tons
 - **Factory Footprint**: 20,000 m²
 - **Energy Requirement**: 5-10 MW continuous

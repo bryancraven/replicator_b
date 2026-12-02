@@ -64,6 +64,14 @@ def create_factory_from_spec(
 
     # Create configuration
     config = loader.create_config(spec, profile)
+    profile_subsystems = config.pop("_profile_subsystem_data", None)
+    subsystem_data = dict(spec.subsystem_data or {})
+    if isinstance(profile_subsystems, dict):
+        for role, values in profile_subsystems.items():
+            current = dict(subsystem_data.get(role) or {})
+            if isinstance(values, dict):
+                current.update(values)
+            subsystem_data[role] = current
 
     # Create resource enum
     resource_enum = loader.create_resource_enum(spec)
@@ -75,14 +83,21 @@ def create_factory_from_spec(
     config_manager = ConfigManager(base_config=config)
     factory = ModularFactory(config_manager=config_manager)
 
+    # A profile can replace named subsystems. The root map fills in the rest.
+    implementations = dict(spec.subsystem_implementations or {})
+    if profile and profile in spec.profiles:
+        override = spec.profiles[profile].get("subsystem_implementations")
+        if isinstance(override, dict):
+            implementations.update(override)
+
     # Add spec-defined subsystem implementations
-    if spec.subsystem_implementations:
-        logger.info(f"Configuring {len(spec.subsystem_implementations)} custom subsystems:")
+    if implementations:
+        logger.info(f"Configuring {len(implementations)} custom subsystems:")
 
         # Clear default subsystems first if we're replacing them with spec-defined ones
         factory.orchestrator.subsystems.clear()
 
-        for role, impl_name in spec.subsystem_implementations.items():
+        for role, impl_name in implementations.items():
             try:
                 # Check if implementation exists
                 if impl_name not in SubsystemRegistry.list_available():
@@ -93,8 +108,8 @@ def create_factory_from_spec(
 
                 # Get configuration for this subsystem if available
                 subsystem_config: Optional[SubsystemConfig] = None
-                if spec.subsystem_data and role in spec.subsystem_data:
-                    subsystem_config = SubsystemConfig(spec.subsystem_data[role])
+                if subsystem_data and role in subsystem_data:
+                    subsystem_config = SubsystemConfig(subsystem_data[role])
 
                 # Add to factory
                 factory.add_custom_subsystem(role, subsystem, subsystem_config)
@@ -112,10 +127,12 @@ def create_factory_from_spec(
     factory.spec = spec  # type: ignore
     factory.resource_enum = resource_enum  # type: ignore
     factory.spec_recipes = loader.create_recipes(spec, resource_enum)  # type: ignore
+    factory.spec_module_specs = loader.create_module_specs(spec)  # type: ignore
     factory.spec_dict = {  # type: ignore
-        "subsystem_data": spec.subsystem_data,
+        "subsystem_data": subsystem_data,
         "resources": spec.resources,
         "target_modules": getattr(spec, "target_modules", None),
+        "initial_state": spec.initial_state,
     }
 
     return factory

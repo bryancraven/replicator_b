@@ -52,7 +52,7 @@ class EnergyConfig(BaseModel):
     )
 
     battery_capacity_kwh: float = Field(
-        default=500,
+        default=1000,
         gt=0,
         description="Battery storage capacity in kWh"
     )
